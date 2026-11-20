@@ -19,7 +19,8 @@ set(TEST_COMMON_CONTAINERS
     test_shared_ptr.cpp
     test_checked_integer.cpp
     test_random_engine.cpp
-    test_reservoir_sample.cpp)
+    test_reservoir_sample.cpp
+    test_storage_size_sampling.cpp)
 set_source_files_properties(${TEST_COMMON_CONTAINERS} PROPERTIES UNITY_GROUP
                                                                  containers)
 

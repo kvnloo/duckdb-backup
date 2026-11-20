@@ -283,6 +283,20 @@ struct StorageCompatibilityVersionSetting {
 	static void OnSet(SettingCallbackInfo &info, Value &input);
 };
 
+struct TableSizeSampleRowGroupsSetting {
+	using RETURN_TYPE = idx_t;
+	static constexpr const char *Name = "table_size_sample_row_groups";
+	static constexpr const char *Description =
+	    "The maximum number of row groups to sample per table for the estimated_data_bytes column in duckdb_tables().";
+	static constexpr const char *InputType = "UBIGINT";
+	static constexpr bool IsDebug = false;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "4";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_ONLY;
+	static constexpr idx_t SettingIndex = 183;
+	static void OnSet(SettingCallbackInfo &info, Value &input);
+};
+
 struct VacuumRebuildIndexesSetting {
 	using RETURN_TYPE = idx_t;
 	static constexpr const char *Name = "vacuum_rebuild_indexes";

@@ -2107,6 +2107,18 @@
         "index": 169
     },
     {
+        "name": "table_size_sample_row_groups",
+        "section": "storage",
+        "description": "The maximum number of row groups to sample per table for the estimated_data_bytes column in duckdb_tables().",
+        "type": "UBIGINT",
+        "scope": "global",
+        "default_value": "4",
+        "on_callbacks": [
+            "set"
+        ],
+        "index": 183
+    },
+    {
         "name": "temp_directory",
         "section": "memory",
         "description": "Set the directory to which temporary files are written.",

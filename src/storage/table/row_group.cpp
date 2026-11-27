@@ -751,15 +751,24 @@ FilterPropagateResult RowGroup::CheckRowIdFilter(const TableFilter &filter, idx_
 	return expr_filter.CheckStatistics(rowid_stats);
 }
 
+static pair<idx_t, idx_t> FetchRowIdRange(idx_t row_start, array_ptr<const idx_t> offsets) {
+	D_ASSERT(!offsets.empty());
+	// The remaining offsets are sorted, and the upper bound is exclusive.
+	return {row_start + offsets[0], row_start + offsets[offsets.size() - 1] + 1};
+}
+
 static bool CheckPruningFilters(const RowGroup &row_group, optional_ptr<ClientContext> context,
-                                const vector<ScanFilterPruningState> &filters, idx_t row_start) {
+                                const vector<ScanFilterPruningState> &filters, idx_t row_start,
+                                optional<array_ptr<const idx_t>> offsets = {}) {
 	for (const auto &filter : filters) {
 		vector<BaseStatistics> input_stats;
 		input_stats.reserve(filter.column_ids.size());
 		bool supported = true;
 		for (const auto &storage_index : filter.column_ids) {
 			if (storage_index.IsRowIdColumn()) {
-				input_stats.push_back(CreateRowIdStats(row_start, row_start + row_group.count));
+				const auto [begin, end] =
+				    offsets ? FetchRowIdRange(row_start, *offsets) : make_pair(row_start, row_start + row_group.count);
+				input_stats.push_back(CreateRowIdStats(begin, end));
 				continue;
 			}
 			if (storage_index.IsRowNumberColumn()) {
@@ -784,6 +793,31 @@ static bool CheckPruningFilters(const RowGroup &row_group, optional_ptr<ClientCo
 		}
 	}
 	return true;
+}
+
+idx_t RowGroup::PruneFetchOffsets(const ColumnFetchState &state, idx_t row_start, array_ptr<idx_t> offsets) {
+	const auto context = state.context.get().TryGetClientContext();
+	const auto &filters = *state.pruning_filters;
+	for (const auto &filter : filters.GetFilterList()) {
+		if (&filter.filter == state.index_filter.get()) {
+			continue;
+		}
+		const auto &index = filter.table_column_index;
+		if (index.IsRowIdColumn()) {
+			const auto [begin, end] = FetchRowIdRange(row_start, offsets);
+			auto result = CheckRowIdFilter(filter.filter, begin, end);
+			if (result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+			    result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+				return 0;
+			}
+			continue;
+		}
+		offsets = GetColumn(index).PruneFetchOffsets(context, filter, offsets);
+		if (offsets.empty()) {
+			return 0;
+		}
+	}
+	return CheckPruningFilters(*this, context, filters.GetPruningFilters(), row_start, offsets) ? offsets.size() : 0;
 }
 
 bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo &filters, idx_t row_start) {

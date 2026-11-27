@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/array_ptr.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/data_pointer.hpp"
 #include "duckdb/storage/table/persistent_table_data.hpp"
@@ -93,6 +94,9 @@ public:
 	//! does, so that the prefetch of a scan can leave out the vectors the filter rejects
 	virtual FilterPropagateResult CheckZonemapAt(ColumnScanState &state, const ScanFilter &filter, idx_t row,
 	                                             optional_idx &checked_end);
+	//! Compact sorted fetch offsets in place using column and segment statistics.
+	array_ptr<idx_t> PruneFetchOffsets(optional_ptr<ClientContext> context, const ScanFilter &filter,
+	                                   array_ptr<idx_t> offsets);
 
 	BlockManager &GetBlockManager() const {
 		return block_manager;
@@ -284,6 +288,7 @@ protected:
 	                                           optional_idx &checked_end, ColumnData &validity_column);
 
 private:
+	optional_ptr<SegmentNode<ColumnSegment>> GetZonemapSegment(const ScanFilter &filter, idx_t row) const;
 	void UpdateCompressionFunction(SegmentLock &l, const CompressionFunction &function);
 
 protected:

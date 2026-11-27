@@ -786,13 +786,17 @@ static bool CheckPruningFilters(const RowGroup &row_group, optional_ptr<ClientCo
 	return true;
 }
 
-bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo &filters, idx_t row_start) {
+bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo &filters, idx_t row_start,
+                            optional_ptr<const TableFilter> skip_filter) {
 	auto &filter_list = filters.GetFilterList();
 	// new row group - label all filters as up for grabs again
 	filters.CheckAllFilters();
 	for (idx_t i = 0; i < filter_list.size(); i++) {
 		auto &entry = filter_list[i];
 		auto &filter = entry.filter;
+		if (skip_filter.get() == &filter) {
+			continue;
+		}
 		const auto &base_column_index = entry.table_column_index;
 
 		FilterPropagateResult prune_result;

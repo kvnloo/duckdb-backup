@@ -1,4 +1,5 @@
 #include "duckdb/common/autovec.hpp"
+#include "duckdb/common/vector/for_vector.hpp"
 #include "duckdb/common/enums/debug_verification_mode.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -161,8 +162,13 @@ bool ExecuteFunctionState::TryExecuteDenseFunction(const BoundFunctionExpression
 		return false;
 	}
 	const auto dictionary_size = dictionary_size_opt.GetIndex();
-	if (dictionary_size > STANDARD_VECTOR_SIZE ||
-	    !DenseAutoVecPaysOff(args.size(), dictionary_size, GetTypeIdSize(result.GetType().InternalType()))) {
+	// the lane width the kernel runs at: a narrow payload behind the dictionary pays off like the slice that made it
+	auto lane_width = GetTypeIdSize(result.GetType().InternalType());
+	auto &first_child = DictionaryVector::Child(first_input);
+	if (ForVector::IsFor(first_child)) {
+		lane_width = MinValue(lane_width, ForVector::StoredWidth(first_child));
+	}
+	if (dictionary_size > STANDARD_VECTOR_SIZE || !DenseAutoVecPaysOff(args.size(), dictionary_size, lane_width)) {
 		return false;
 	}
 	auto &input_sel = DictionaryVector::SelVector(first_input);

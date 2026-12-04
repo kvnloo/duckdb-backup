@@ -23,6 +23,8 @@ public:
 
 	//! The function a bare SQL value function name (e.g. current_timestamp) converts to, or empty
 	static Identifier SQLValueFunctionName(const Identifier &column_name);
+	//! The candidate interpretations of "[qualifiers...].table" for the table at table_index, in precedence order
+	static vector<BindingAlias> GetTableQualifications(const vector<Identifier> &names, idx_t table_index);
 
 	//! Returns the STRUCT_EXTRACT operator expression
 	unique_ptr<ParsedExpression> CreateStructExtract(unique_ptr<ParsedExpression> base, const Identifier &field_name);

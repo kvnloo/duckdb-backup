@@ -26,60 +26,133 @@ WITH c AS (SELECT 42 AS a) SELECT f_from_c(), (SELECT a FROM c);
 ----
 42	42
 
-# an argument the callback reads is bound in the caller's scope, so it can bind a CTE. A failure of that bind
-# propagates: it has already changed binder state no probe can undo
+# an argument that references a call-site CTE is not bound on its own: a probe binds nothing of the calling query, so
+# reading the argument does not bind the CTE, and a failing CTE raises only where the replacement binds it, like for a
+# macro
 statement ok
 CREATE FUNCTION inspect_arg(x) LANGUAGE testlang AS 'props';
 
-statement error
-WITH c AS MATERIALIZED (SELECT * FROM no_such_table) SELECT inspect_arg((SELECT * FROM c));
-----
-<REGEX>:.*no_such_table.*
-
-statement ok
-PRAGMA disable_optimizer;
-
-statement error
-WITH c AS MATERIALIZED (SELECT * FROM no_such_table) SELECT inspect_arg((SELECT * FROM c));
-----
-<REGEX>:.*no_such_table.*
-
-statement ok
-PRAGMA enable_optimizer;
-
-# ... while a CTE that only an unread argument references is never bound, like for a macro
 statement ok
 CREATE MACRO m_drop(x) AS 1;
 
 statement ok
+CREATE MACRO m_use(x) AS x;
+
+statement ok
 CREATE FUNCTION f_drop(x) LANGUAGE testlang AS 'sql:1';
 
-query II
-WITH c AS MATERIALIZED (SELECT * FROM no_such_table) SELECT m_drop((SELECT * FROM c)), f_drop((SELECT * FROM c));
-----
-1	1
+statement ok
+CREATE FUNCTION f_read_use(x) LANGUAGE testlang AS 'probe:x';
 
-# a soft bind error of a read argument is still reported to the callback
+query TII
+WITH c AS MATERIALIZED (SELECT * FROM no_such_table)
+SELECT inspect_arg((SELECT * FROM c)), m_drop((SELECT * FROM c)), f_drop((SELECT * FROM c));
+----
+s	1	1
+
+statement ok
+PRAGMA disable_optimizer;
+
+query T
+WITH c AS MATERIALIZED (SELECT * FROM no_such_table) SELECT inspect_arg((SELECT * FROM c));
+----
+s
+
+statement ok
+PRAGMA enable_optimizer;
+
+statement error
+WITH c AS MATERIALIZED (SELECT * FROM no_such_table) SELECT m_use((SELECT * FROM c));
+----
+<REGEX>:Catalog Error:.*no_such_table.*
+
+statement error
+WITH c AS MATERIALIZED (SELECT * FROM no_such_table) SELECT f_read_use((SELECT * FROM c));
+----
+<REGEX>:Catalog Error:.*no_such_table.*
+
+# reading only the syntax of such an argument binds nothing either
+statement ok
+CREATE FUNCTION f_syntax(x) LANGUAGE testlang AS 'sqltext';
+
+query T
+WITH c AS MATERIALIZED (SELECT * FROM no_such_table) SELECT f_syntax((SELECT * FROM c));
+----
+(SELECT * FROM c)
+
+# a column of the calling query is not bound on its own either: the probe reports that the argument references
+# columns, and the replacement raises a missing column
 query T
 SELECT inspect_arg(no_such_column);
 ----
-e
+c
 
-# a read argument that references a CTE gives the callback its type, whatever the select list order
+statement error
+SELECT f_read_use(no_such_column);
+----
+<REGEX>:Binder Error:.*no_such_column.*
+
+# an argument referencing a CTE has no type when probed, whatever the select list order
 statement ok
 CREATE FUNCTION f_types(x) LANGUAGE testlang AS 'types';
 
 query TI
 WITH c AS (SELECT 1 AS a) SELECT f_types((SELECT a FROM c)), (SELECT a FROM c);
 ----
-INTEGER|UNKNOWN|UNKNOWN	1
+UNKNOWN|UNKNOWN|UNKNOWN	1
 
 query IT
 WITH c AS (SELECT 1 AS a) SELECT (SELECT a FROM c), f_types((SELECT a FROM c));
 ----
-1	INTEGER|UNKNOWN|UNKNOWN
+1	UNKNOWN|UNKNOWN|UNKNOWN
+
+# ... also when a table of the same name exists: the argument names the CTE
+statement ok
+CREATE TABLE c AS SELECT 'x' AS a;
 
 query T
-WITH c AS (SELECT 'x' AS a) SELECT f_types((SELECT a FROM c));
+WITH c AS (SELECT 1 AS a) SELECT f_types((SELECT a FROM c));
+----
+UNKNOWN|UNKNOWN|UNKNOWN
+
+# without the CTE, a subquery over the table is self-contained and probes with its type
+query T
+SELECT f_types((SELECT a FROM c));
 ----
 VARCHAR|UNKNOWN|UNKNOWN
+
+# ... and so does a table reference a table function generates, e.g. query_table's
+query T
+WITH c AS (SELECT 1 AS a) SELECT f_types((SELECT a FROM query_table('c')));
+----
+UNKNOWN|UNKNOWN|UNKNOWN
+
+query T
+WITH c AS (SELECT 1 AS a) SELECT f_types((SELECT (SELECT a FROM query_table('c')) FROM range(1)));
+----
+UNKNOWN|UNKNOWN|UNKNOWN
+
+query T
+SELECT f_types((SELECT a FROM query_table('c')));
+----
+VARCHAR|UNKNOWN|UNKNOWN
+
+# ... also when no table has the CTE's name: the generated reference names the CTE, which the probe does not see
+statement ok
+CREATE FUNCTION const_src(x) LANGUAGE testlang AS 'ok';
+
+query TTTT
+WITH c_only AS (SELECT 1::BIGINT AS a)
+SELECT const_src((SELECT a FROM c_only)), const_src((SELECT a FROM query_table('c_only'))),
+       inspect_arg((SELECT a FROM query_table('c_only'))), inspect_arg((SELECT * FROM query('SELECT a FROM c_only')));
+----
+ok	ok	s	s
+
+# ... and an argument calling a macro is not bound on its own: its body can name the CTE too
+statement ok
+CREATE MACRO m_from_c() AS (SELECT a FROM c);
+
+query TT
+WITH c AS (SELECT 1 AS a) SELECT f_types(m_from_c()), m_from_c();
+----
+UNKNOWN|UNKNOWN|UNKNOWN	1

@@ -89,7 +89,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::CreateStructExtract(unique_ptr<Par
 
 // Build the candidate table-qualification interpretations for a reference "[qualifiers...].table", in precedence
 // order (most top-level first): "catalog + schema path" before "schema path only".
-static vector<BindingAlias> GetTableQualifications(const vector<Identifier> &names, idx_t table_index) {
+vector<BindingAlias> ColumnQualifier::GetTableQualifications(const vector<Identifier> &names, idx_t table_index) {
 	auto result = vector<BindingAlias>::WithCapacity(table_index >= 1 ? 2 : 1);
 	auto &table = names[table_index];
 	if (table.empty()) {

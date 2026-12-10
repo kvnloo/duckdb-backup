@@ -12,6 +12,7 @@
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
@@ -513,19 +514,40 @@ DuckDBReader::GetStatisticsWithDistinct(ClientContext &context, const Identifier
 	if (!table_entry.ColumnExists(name)) {
 		return nullptr;
 	}
+	auto &column = table_entry.GetColumn(name);
+	bool use_distinct = true;
+	if (column.Type().id() == LogicalTypeId::VARCHAR) {
+		auto collation = StringType::GetCollation(column.Type());
+		if (collation.empty()) {
+			collation = Settings::Get<DefaultCollationSetting>(context);
+		}
+		collation = StringUtil::Lower(collation);
+		use_distinct = collation.empty() || collation == "binary" || collation == "c" || collation == "posix";
+	}
+	// Native distinct statistics count bytewise values.
+	if (!use_distinct && distinct_statistics) {
+		distinct_statistics->reset();
+		distinct_statistics = nullptr;
+	}
+
 	// Statistics are requested before the execution scan is initialized.
 	unique_ptr<FunctionData> stats_bind_data;
 	auto function = table_entry.GetScanFunction(context, stats_bind_data);
-	const auto column_index = table_entry.GetColumn(name).Logical().index;
+	const auto column_index = column.Logical().index;
+	unique_ptr<BaseStatistics> stats;
 	if (function.statistics_extended) {
 		TableFunctionGetStatisticsInput input(stats_bind_data.get(), ColumnIndex(column_index));
 		input.distinct_statistics = distinct_statistics;
-		return function.statistics_extended(context, input);
+		stats = function.statistics_extended(context, input);
+	} else if (function.statistics) {
+		stats = function.statistics(context, stats_bind_data.get(), column_index);
+	} else {
+		return BaseFileReader::GetStatistics(context, name);
 	}
-	if (function.statistics) {
-		return function.statistics(context, stats_bind_data.get(), column_index);
+	if (!use_distinct && stats) {
+		stats->SetDistinctCount(0);
 	}
-	return BaseFileReader::GetStatistics(context, name);
+	return stats;
 }
 
 double DuckDBReader::GetProgressInFile(ClientContext &context) {

@@ -500,14 +500,22 @@ optional_idx DuckDBReader::NumRows() {
 }
 
 unique_ptr<BaseStatistics> DuckDBReader::GetStatistics(ClientContext &context, const Identifier &name) {
-	if (!scan_function.statistics) {
-		return BaseFileReader::GetStatistics(context, name);
-	}
 	auto &table_entry = GetTableEntry();
 	if (!table_entry.ColumnExists(name)) {
 		return nullptr;
 	}
-	return scan_function.statistics(context, bind_data.get(), table_entry.GetColumn(name).Logical().index);
+	// Statistics are requested before the execution scan is initialized.
+	unique_ptr<FunctionData> stats_bind_data;
+	auto function = table_entry.GetScanFunction(context, stats_bind_data);
+	const auto column_index = table_entry.GetColumn(name).Logical().index;
+	if (function.statistics_extended) {
+		TableFunctionGetStatisticsInput input(stats_bind_data.get(), ColumnIndex(column_index));
+		return function.statistics_extended(context, input);
+	}
+	if (function.statistics) {
+		return function.statistics(context, stats_bind_data.get(), column_index);
+	}
+	return BaseFileReader::GetStatistics(context, name);
 }
 
 double DuckDBReader::GetProgressInFile(ClientContext &context) {

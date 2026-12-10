@@ -1,0 +1,27 @@
+# name: test/sql/storage/read_duckdb/read_duckdb_statistics.test
+# description: read_duckdb forwards native column statistics
+# group: [read_duckdb]
+
+statement ok
+ATTACH '{TEST_DIR}/read_duckdb_stats.db' AS rd
+
+statement ok
+CREATE TABLE rd.items (id INTEGER, doubled AS (id * 2), g VARCHAR);
+
+statement ok
+INSERT INTO rd.items SELECT i, 'G' || (i % 6) FROM range(12000) r(i);
+
+statement ok
+DETACH rd
+
+# The requested column follows a generated column in the file's logical schema.
+query ITT
+SELECT s.approx_unique, s.min, s.max
+FROM (SELECT stats(g) AS s FROM read_duckdb('{TEST_DIR}/read_duckdb_stats.db') LIMIT 1);
+----
+6	G0	G5
+
+query I
+SELECT count(*) FROM read_duckdb('{TEST_DIR}/read_duckdb_stats.db') WHERE g = 'G0';
+----
+2000

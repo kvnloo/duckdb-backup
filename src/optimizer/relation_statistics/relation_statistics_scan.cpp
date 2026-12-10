@@ -53,11 +53,18 @@ static idx_t GetMinMaxDistinctCount(const BaseStatistics &base_stats, idx_t base
 static DistinctCount GetDistinctCountFromStats(BaseStatistics &base_stats, idx_t base_table_cardinality) {
 	auto distinct_count = base_stats.GetDistinctCount();
 	if (distinct_count > 0) {
-		return DistinctCount(distinct_count, DistinctCountSource::HLL);
+		auto source = base_stats.GetDistinctCountType() == DistinctCountType::EXACT ? DistinctCountSource::EXACT
+		                                                                            : DistinctCountSource::HLL;
+		return DistinctCount(distinct_count, source);
 	}
 	distinct_count = GetMinMaxDistinctCount(base_stats, base_table_cardinality);
 	if (distinct_count > 0) {
 		return DistinctCount(distinct_count, DistinctCountSource::MIN_MAX);
+	}
+	auto upper_bound = base_stats.GetDistinctCountUpperBound();
+	if (upper_bound.IsValid() && upper_bound.GetIndex() > 0) {
+		return DistinctCount(MinValue(upper_bound.GetIndex(), base_table_cardinality),
+		                     DistinctCountSource::UPPER_BOUND);
 	}
 	return DistinctCount(0, DistinctCountSource::CARDINALITY);
 }

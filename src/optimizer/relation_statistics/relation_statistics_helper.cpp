@@ -33,6 +33,7 @@ RelationStats RelationStatisticsHelper::RecursiveReferenceStats(const RelationSt
 optional<DistinctCount> RelationStatisticsHelper::SelectTotalDomain(const vector<DistinctCount> &domains) {
 	optional<DistinctCount> reliable;
 	optional<DistinctCount> min_max;
+	optional<DistinctCount> upper_bound;
 	optional<DistinctCount> fallback;
 	for (auto &domain : domains) {
 		switch (domain.source) {
@@ -45,6 +46,11 @@ optional<DistinctCount> RelationStatisticsHelper::SelectTotalDomain(const vector
 		case DistinctCountSource::MIN_MAX:
 			if (!min_max || domain.distinct_count > min_max->distinct_count) {
 				min_max = domain;
+			}
+			break;
+		case DistinctCountSource::UPPER_BOUND:
+			if (!upper_bound || domain.distinct_count > upper_bound->distinct_count) {
+				upper_bound = domain;
 			}
 			break;
 		case DistinctCountSource::CARDINALITY:
@@ -60,6 +66,9 @@ optional<DistinctCount> RelationStatisticsHelper::SelectTotalDomain(const vector
 	}
 	if (min_max) {
 		return min_max;
+	}
+	if (upper_bound) {
+		return upper_bound;
 	}
 	return fallback;
 }

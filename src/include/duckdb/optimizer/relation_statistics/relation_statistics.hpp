@@ -26,6 +26,8 @@ enum class DistinctCountSource : uint8_t {
 	MIN_MAX,
 	HLL,
 	EXACT,
+	//! A limit on the domain size, used for costing without providing coverage evidence.
+	UPPER_BOUND,
 	//! Combined domains estimate equality denominators without establishing value coverage.
 	COMBINED
 };

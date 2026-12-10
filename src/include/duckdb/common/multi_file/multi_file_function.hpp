@@ -1299,7 +1299,11 @@ public:
 				if (!result) {
 					result = std::move(stats);
 				} else {
+					auto both_have_values = result->CanHaveNoNull() && stats->CanHaveNoNull();
 					result->Merge(*stats);
+					if (both_have_values && result->GetDistinctCountType() == DistinctCountType::ESTIMATE) {
+						result->SetDistinctCount(0);
+					}
 				}
 			}
 		} else {

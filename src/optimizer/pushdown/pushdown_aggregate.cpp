@@ -32,6 +32,46 @@ static unique_ptr<Expression> ReplaceGroupBindings(LogicalAggregate &aggr, uniqu
 	return root_expr;
 }
 
+// The group's output columns: a filter above the aggregate references those, not the group expressions
+static vector<unique_ptr<Expression>> CreateGroupColumns(const LogicalAggregate &aggr) {
+	vector<unique_ptr<Expression>> group_columns;
+	group_columns.reserve(aggr.groups.size());
+	for (idx_t group_idx = 0; group_idx < aggr.groups.size(); group_idx++) {
+		group_columns.push_back(make_uniq<BoundColumnRefExpression>(
+		    aggr.groups[group_idx]->GetReturnType(), ColumnBinding(aggr.group_index, ProjectionIndex(group_idx))));
+	}
+	return group_columns;
+}
+
+// A filter that tells apart group values the aggregate treats as equal would remove rows from that group.
+// The filter only references groups that every grouping set contains.
+static bool CanPushdownGroupFilter(const LogicalAggregate &aggr, const vector<unique_ptr<Expression>> &group_columns,
+                                   const Expression &filter) {
+	if (FilterCombiner::OnlyReferencesIdenticalValues(filter)) {
+		return true;
+	}
+	vector<reference<const Expression>> groups;
+	groups.reserve(group_columns.size());
+	if (aggr.grouping_sets.empty()) {
+		// an aggregate without grouping sets has one set of all its groups
+		for (auto &group_column : group_columns) {
+			groups.emplace_back(*group_column);
+		}
+		return FilterCombiner::IsKeyConstraint(filter, groups);
+	}
+	// every grouping set has to be constrained, not just the group expressions taken together
+	for (auto &grouping_set : aggr.grouping_sets) {
+		groups.clear();
+		for (auto &group_index : grouping_set) {
+			groups.emplace_back(*group_columns[group_index.GetIndex()]);
+		}
+		if (!FilterCombiner::IsKeyConstraint(filter, groups)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 void FilterPushdown::ExtractFilterBindings(const Expression &expr, vector<ColumnBinding> &bindings) {
 	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
 	    expr, [&](const BoundColumnRefExpression &colref) { bindings.push_back(colref.Binding()); });
@@ -55,6 +95,8 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownAggregate(unique_ptr<Logical
 		op->children[0] = make_uniq<LogicalEmptyResult>(std::move(op->children[0]));
 		return PushFinalFilters(std::move(op));
 	}
+
+	const auto group_columns = CreateGroupColumns(aggr);
 	for (idx_t i = 0; i < filters.size(); i++) {
 		auto &f = *filters[i];
 		if (f.bindings.find(aggr.aggregate_index) != f.bindings.end()) {
@@ -95,7 +137,8 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownAggregate(unique_ptr<Logical
 		if (!can_pushdown_filter) {
 			continue;
 		}
-		if (f.filter->IsVolatile() || !CanInlineGroupBindings(aggr, *f.filter)) {
+		if (f.filter->IsVolatile() || !CanInlineGroupBindings(aggr, *f.filter) ||
+		    !CanPushdownGroupFilter(aggr, group_columns, *f.filter)) {
 			// Keep volatile evaluation counts and the rows seen by throwing group expressions unchanged.
 			continue;
 		}

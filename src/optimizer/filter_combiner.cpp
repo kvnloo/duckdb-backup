@@ -91,19 +91,19 @@ bool FilterCombiner::CanCopyFilter(const Expression &filter) {
 		return false;
 	}
 	auto compared = GetComparedExpression(filter);
+	// BETWEEN and IN compare their first child with the rest, so only that child has to be matchable
 	const bool merged_comparison = BoundComparisonExpression::IsComparison(filter) ||
-	                               filter.GetExpressionType() == ExpressionType::COMPARE_BETWEEN;
+	                               filter.GetExpressionType() == ExpressionType::COMPARE_BETWEEN ||
+	                               filter.GetExpressionType() == ExpressionType::COMPARE_IN;
 	return CanMatchExpression(compared && merged_comparison ? *compared : filter);
 }
 
 bool FilterCombiner::IsKeyConstraint(const Expression &filter, const vector<reference<const Expression>> &keys) {
-	if (!CanCopyFilter(filter)) {
-		return false;
-	}
 	switch (filter.GetExpressionType()) {
 	case ExpressionType::CONJUNCTION_AND:
 	case ExpressionType::CONJUNCTION_OR:
 	case ExpressionType::OPERATOR_NOT: {
+		// every child gives one answer for equal keys, so the conjunction does too
 		bool valid = true;
 		ExpressionIterator::EnumerateChildren(filter,
 		                                      [&](const Expression &child) { valid &= IsKeyConstraint(child, keys); });
@@ -111,6 +111,9 @@ bool FilterCombiner::IsKeyConstraint(const Expression &filter, const vector<refe
 	}
 	default:
 		break;
+	}
+	if (!CanCopyFilter(filter)) {
+		return false;
 	}
 	auto compared = FilterCombiner::GetComparedExpression(filter);
 	if (filter.GetExpressionType() == ExpressionType::OPERATOR_IS_NULL ||
@@ -126,6 +129,15 @@ bool FilterCombiner::IsKeyConstraint(const Expression &filter, const vector<refe
 		}
 	}
 	return false;
+}
+
+// such a filter gives one answer per group, so it cannot separate rows the grouping put together
+bool FilterCombiner::OnlyReferencesIdenticalValues(const Expression &filter) {
+	bool identical = true;
+	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(filter, [&](const BoundColumnRefExpression &column) {
+		identical = identical && column.GetReturnType().EqualValuesAreIdentical();
+	});
+	return identical;
 }
 
 void FilterCombiner::DeduplicateFilters(vector<unique_ptr<Expression>> &filters) {

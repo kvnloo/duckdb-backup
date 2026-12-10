@@ -106,6 +106,9 @@ public:
 	void FinishFile(ClientContext &context, GlobalTableFunctionState &gstate) override;
 	double GetProgressInFile(ClientContext &context) override;
 	unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, const Identifier &name) override;
+	unique_ptr<BaseStatistics>
+	GetStatisticsWithDistinct(ClientContext &context, const Identifier &name,
+	                          optional_ptr<unique_ptr<DistinctStatistics>> distinct_statistics);
 	void AddVirtualColumn(column_t virtual_column_id) override;
 	string GetReaderType() const override {
 		return "duckdb";
@@ -500,6 +503,12 @@ optional_idx DuckDBReader::NumRows() {
 }
 
 unique_ptr<BaseStatistics> DuckDBReader::GetStatistics(ClientContext &context, const Identifier &name) {
+	return GetStatisticsWithDistinct(context, name, nullptr);
+}
+
+unique_ptr<BaseStatistics>
+DuckDBReader::GetStatisticsWithDistinct(ClientContext &context, const Identifier &name,
+                                        optional_ptr<unique_ptr<DistinctStatistics>> distinct_statistics) {
 	auto &table_entry = GetTableEntry();
 	if (!table_entry.ColumnExists(name)) {
 		return nullptr;
@@ -510,6 +519,7 @@ unique_ptr<BaseStatistics> DuckDBReader::GetStatistics(ClientContext &context, c
 	const auto column_index = table_entry.GetColumn(name).Logical().index;
 	if (function.statistics_extended) {
 		TableFunctionGetStatisticsInput input(stats_bind_data.get(), ColumnIndex(column_index));
+		input.distinct_statistics = distinct_statistics;
 		return function.statistics_extended(context, input);
 	}
 	if (function.statistics) {
@@ -604,8 +614,22 @@ unique_ptr<LocalTableFunctionState> DuckDBMultiFileInfo::InitializeLocalState(Cl
 }
 
 struct DuckDBReaderUnionData : BaseUnionData {
-	explicit DuckDBReaderUnionData(OpenFileInfo file_p) : BaseUnionData(std::move(file_p)) {
+	DuckDBReaderUnionData(OpenFileInfo file_p, shared_ptr<BaseFileReader> reader_p)
+	    : BaseUnionData(std::move(file_p)), statistics_reader(reader_p) {
+		reader = std::move(reader_p);
 	}
+
+	unique_ptr<BaseStatistics> GetStatisticsWithDistinct(ClientContext &context, const Identifier &name,
+	                                                     unique_ptr<DistinctStatistics> &distinct_statistics) override {
+		auto bound_reader = statistics_reader.lock();
+		if (!bound_reader) {
+			return nullptr;
+		}
+		return bound_reader->Cast<DuckDBReader>().GetStatisticsWithDistinct(context, name, distinct_statistics);
+	}
+
+	//! Binding moves the first file's owning reference into the initial reader.
+	weak_ptr<BaseFileReader> statistics_reader;
 };
 
 shared_ptr<BaseFileReader> DuckDBMultiFileInfo::CreateReader(ClientContext &context, GlobalTableFunctionState &gstate,
@@ -630,12 +654,11 @@ shared_ptr<BaseFileReader> DuckDBMultiFileInfo::CreateReader(ClientContext &cont
 }
 
 shared_ptr<BaseUnionData> DuckDBReader::GetUnionData(idx_t file_idx) {
-	auto result = make_uniq<DuckDBReaderUnionData>(file);
+	auto result = make_uniq<DuckDBReaderUnionData>(file, shared_from_this());
 	for (auto &column : columns) {
 		result->names.push_back(column.name.GetIdentifierName());
 		result->types.push_back(column.type);
 	}
-	result->reader = shared_from_this();
 	return std::move(result);
 }
 

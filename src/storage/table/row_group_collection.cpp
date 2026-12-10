@@ -2560,8 +2560,10 @@ void RowGroupCollection::CopyStats(TableStatistics &other_stats) {
 	stats.CopyStats(other_stats);
 }
 
-unique_ptr<BaseStatistics> RowGroupCollection::CopyStats(const StorageIndex &column_id) {
-	return stats.CopyStats(column_id);
+unique_ptr<BaseStatistics>
+RowGroupCollection::CopyStats(const StorageIndex &column_id,
+                              optional_ptr<unique_ptr<DistinctStatistics>> distinct_statistics) {
+	return stats.CopyStats(column_id, distinct_statistics);
 }
 
 unique_ptr<BlockingSample> RowGroupCollection::GetSample() {

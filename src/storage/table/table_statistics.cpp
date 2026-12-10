@@ -193,8 +193,13 @@ void TableStatistics::DestroyTableSample(TableStatisticsLock &lock) const {
 	}
 }
 
-unique_ptr<BaseStatistics> TableStatistics::CopyStats(const StorageIndex &index) {
+unique_ptr<BaseStatistics>
+TableStatistics::CopyStats(const StorageIndex &index,
+                           optional_ptr<unique_ptr<DistinctStatistics>> distinct_statistics) {
 	lock_guard<mutex> l(*stats_lock);
+	if (distinct_statistics) {
+		distinct_statistics->reset();
+	}
 
 	auto column_index = index.GetPrimaryIndex();
 	auto &stats = *column_stats[column_index];
@@ -203,7 +208,12 @@ unique_ptr<BaseStatistics> TableStatistics::CopyStats(const StorageIndex &index)
 	}
 	auto result = stats.Statistics().ToUnique();
 	if (stats.HasDistinctStats()) {
-		result->SetDistinctCount(stats.DistinctStats().GetCount());
+		auto &sketch = stats.DistinctStats();
+		auto count = sketch.GetCount();
+		result->SetDistinctCount(count);
+		if (distinct_statistics && count > 0) {
+			*distinct_statistics = sketch.Copy();
+		}
 	}
 	return result;
 }

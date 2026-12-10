@@ -37,6 +37,7 @@ enum class TableFunctionParallelism : uint8_t {
 };
 
 class BaseStatistics;
+class DistinctStatistics;
 class LogicalDependencyList;
 class LogicalGet;
 class TableFunction;
@@ -259,6 +260,8 @@ public:
 public:
 	optional_ptr<const FunctionData> bind_data;
 	ColumnIndex column_index;
+	//! Optional destination for a mergeable sketch describing the same column population.
+	optional_ptr<unique_ptr<DistinctStatistics>> distinct_statistics;
 };
 
 struct GetPartitionStatsInput {

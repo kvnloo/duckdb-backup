@@ -1261,7 +1261,7 @@ static unique_ptr<BaseStatistics> TableScanStatistics(ClientContext &context, Ta
 	}
 
 	auto storage_index = duck_table.GetStorageIndex(column_id);
-	return duck_table.GetStatistics(context, storage_index);
+	return duck_table.GetStatistics(context, storage_index, input.distinct_statistics);
 }
 
 static void TableScanFunc(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {

@@ -1718,11 +1718,12 @@ void DataTable::UpdateColumn(DuckTableEntry &table, ClientContext &context, Vect
 //===--------------------------------------------------------------------===//
 // Statistics
 //===--------------------------------------------------------------------===//
-unique_ptr<BaseStatistics> DataTable::GetStatistics(ClientContext &context, const StorageIndex &column_id) {
+unique_ptr<BaseStatistics> DataTable::GetStatistics(ClientContext &context, const StorageIndex &column_id,
+                                                    optional_ptr<unique_ptr<DistinctStatistics>> distinct_statistics) {
 	if (column_id.IsRowIdColumn()) {
 		return nullptr;
 	}
-	return row_groups->CopyStats(column_id);
+	return row_groups->CopyStats(column_id, distinct_statistics);
 }
 
 void DataTable::SetDistinct(column_t column_id, unique_ptr<DistinctStatistics> distinct_stats) {

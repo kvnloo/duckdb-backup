@@ -45,7 +45,8 @@ public:
 
 	void CopyStats(TableStatistics &other);
 	void CopyStats(TableStatisticsLock &lock, TableStatistics &other);
-	unique_ptr<BaseStatistics> CopyStats(const StorageIndex &i);
+	unique_ptr<BaseStatistics> CopyStats(const StorageIndex &i,
+	                                     optional_ptr<unique_ptr<DistinctStatistics>> distinct_statistics = nullptr);
 	//! Get a reference to the stats - this requires us to hold the lock.
 	//! The reference can only be safely accessed while the lock is held
 	ColumnStatistics &GetStats(TableStatisticsLock &lock, idx_t i);

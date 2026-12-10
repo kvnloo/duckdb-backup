@@ -67,6 +67,14 @@ JOIN '{TEST_DIR}/parquet_ndv_disjoint.parquet' b USING (g);
 ----
 physical_plan	<REGEX>:[\s\S]*"Conditions": "g = g",\s*"Estimated Cardinality": "2097152"[\s\S]*
 
+# A scan row estimate of six must leave the proven source domain of eighteen intact.
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*)
+FROM read_parquet('{TEST_DIR}/parquet_ndv_disjoint.parquet', explicit_cardinality=6) a
+JOIN read_parquet('{TEST_DIR}/parquet_ndv_disjoint.parquet', explicit_cardinality=6) b USING (g);
+----
+physical_plan	<REGEX>:[\s\S]*"Conditions": "g = g",\s*"Estimated Cardinality": "2"[\s\S]*
+
 # Dictionary fallback in one chunk leaves the whole-file distinct count unknown.
 statement ok
 COPY (SELECT CASE WHEN i < 4096 THEN 'G' || (i % 6) ELSE 'H' || i END AS g FROM range(6144) t(i))

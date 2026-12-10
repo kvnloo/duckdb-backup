@@ -63,8 +63,8 @@ static DistinctCount GetDistinctCountFromStats(BaseStatistics &base_stats, idx_t
 	}
 	auto upper_bound = base_stats.GetDistinctCountUpperBound();
 	if (upper_bound.IsValid() && upper_bound.GetIndex() > 0) {
-		return DistinctCount(MinValue(upper_bound.GetIndex(), base_table_cardinality),
-		                     DistinctCountSource::UPPER_BOUND);
+		// The scan row estimate can be smaller than the actual number of distinct values.
+		return DistinctCount(upper_bound.GetIndex(), DistinctCountSource::UPPER_BOUND);
 	}
 	return DistinctCount(0, DistinctCountSource::CARDINALITY);
 }

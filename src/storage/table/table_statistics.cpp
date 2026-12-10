@@ -39,16 +39,12 @@ void TableStatistics::InitializeEmpty(const TableStatistics &other) {
 
 	column_stats.reserve(other.column_stats.size());
 	for (auto &stats : other.column_stats) {
-		auto new_column_stats = ColumnStatistics::CreateEmptyStats(stats->Statistics().GetType());
-		if (stats->HasDistinctStats()) {
-			new_column_stats->SetDistinct(stats->DistinctStats().Copy());
+		auto base_stats = BaseStatistics::CreateEmpty(stats->Statistics().GetType());
+		auto distinct_stats = stats->HasDistinctStats() ? stats->DistinctStats().Copy() : nullptr;
+		if (distinct_stats) {
+			base_stats.SetDistinctCount(distinct_stats->GetCount());
 		}
-
-		auto &base_stats = new_column_stats->Statistics();
-		if (new_column_stats->HasDistinctStats()) {
-			base_stats.SetDistinctCount(new_column_stats->DistinctStats().GetCount());
-		}
-		column_stats.push_back(new_column_stats);
+		column_stats.push_back(make_shared_ptr<ColumnStatistics>(std::move(base_stats), std::move(distinct_stats)));
 	}
 }
 
@@ -214,6 +210,8 @@ TableStatistics::CopyStats(const StorageIndex &index,
 		if (distinct_statistics && count > 0) {
 			*distinct_statistics = sketch.Copy();
 		}
+	} else {
+		result->SetDistinctCount(0);
 	}
 	return result;
 }

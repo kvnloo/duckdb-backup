@@ -1117,8 +1117,10 @@ void RowGroupCollection::Update(TransactionData transaction, DuckTableEntry &tab
 	} while (pos < updates.size());
 
 	auto l = stats.GetLock();
-	for (auto &row_group : updated_row_groups) {
-		for (auto &column_id : column_ids) {
+	for (auto &column_id : column_ids) {
+		// An in-place update can add and remove distinct values.
+		stats.GetStats(*l, column_id.index).SetDistinct(nullptr);
+		for (auto &row_group : updated_row_groups) {
 			// Use EXPAND_BOUNDS here: the row group stats include original data already counted in collection stats,
 			// so additive stats (like total_string_length) cannot be maintained correctly here. EXPAND_BOUNDS
 			// correctly expands min/max bounds while invalidating total_string_length until the next checkpoint.
@@ -1195,8 +1197,9 @@ void RowGroupCollection::UpdateColumn(TransactionData transaction, DuckTableEntr
 
 		auto lock = stats.GetLock();
 		auto primary_column_idx = column_path[0];
-		current_row_group.MergeIntoStatistics(primary_column_idx,
-		                                      stats.GetStats(*lock, primary_column_idx).Statistics());
+		auto &column_stats = stats.GetStats(*lock, primary_column_idx);
+		column_stats.SetDistinct(nullptr);
+		current_row_group.MergeIntoStatistics(primary_column_idx, column_stats.Statistics());
 	} while (pos < updates.size());
 }
 

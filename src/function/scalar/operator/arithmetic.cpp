@@ -400,20 +400,21 @@ static bool TryForArithmetic(Vector &left, Vector &right, Vector &result, idx_t 
 template <class OP>
 static void ForAwareFunction(DataChunk &input, ExpressionState &state, Vector &result) {
 	if (!TryForArithmetic<OP>(input.data[0], input.data[1], result, input.size())) {
-		ScalarFunction::BinaryFunction<int64_t, int64_t, int64_t, OP>(input, state, result);
+		ScalarFunction::BinaryFunction<int64_t, int64_t, int64_t, ForArithOperator<OP>>(input, state, result);
 	}
 }
 
-//! The kernel of an operation whose result type cannot overflow: an int64 result reads FOR payloads narrow
+//! The kernel of an operation whose result cannot overflow: an int64 + - * reads FOR payloads narrow
 template <class OP>
 static void SetNoOverflowKernel(BoundScalarFunction &function, PhysicalType type) {
-	if (type == PhysicalType::INT64) {
+	constexpr bool divide = std::is_same<OP, DivideOperator>::value; // a discarded row may divide by zero
+	if (type == PhysicalType::INT64 && !divide) {
 		function.SetFunctionCallback(ForAwareFunction<OP>);
 	} else {
 		function.SetFunctionCallback(GetScalarDecimalFunction<OP>(type));
 	}
 	function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
-	function.SetAutoVectorized(IsAutoVectorizedWidth(type));
+	function.SetAutoVectorized(!divide && IsAutoVectorizedWidth(type));
 }
 
 template <class OP, class PROPAGATE, class BASEOP>

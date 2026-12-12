@@ -115,6 +115,11 @@ public:
 	static void DefaultFree(PrivateAllocatorData *private_data, data_ptr_t pointer, idx_t size);
 	static data_ptr_t DefaultReallocate(PrivateAllocatorData *private_data, data_ptr_t pointer, idx_t old_size,
 	                                    idx_t size);
+	bool UsesDefaultAllocator() const {
+		return allocate_function == DefaultAllocate && free_function == DefaultFree &&
+		       reallocate_function == DefaultReallocate;
+	}
+
 	static Allocator &Get(ClientContext &context);
 	static Allocator &Get(DatabaseInstance &db);
 	static Allocator &Get(AttachedDatabase &db);

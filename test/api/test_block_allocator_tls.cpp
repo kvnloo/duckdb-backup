@@ -7,6 +7,7 @@
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/arena_containers/arena_vector.hpp"
+#include "duckdb/common/file_buffer.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/function/table/native_scan_job.hpp"
 #include "duckdb/function/table_function.hpp"
@@ -344,6 +345,39 @@ data_ptr_t CacheTestReallocate(PrivateAllocatorData *data, data_ptr_t pointer, i
 	return result;
 }
 } // namespace
+
+TEST_CASE("File buffers retain sector alignment across fallback allocations and resizes", "[api][block_allocator]") {
+	constexpr idx_t BLOCK_SIZE = DEFAULT_BLOCK_ALLOC_SIZE;
+	constexpr idx_t HEADER_SIZE = Storage::DEFAULT_BLOCK_HEADER_SIZE;
+	const bool custom = GENERATE(false, true);
+	atomic<idx_t> live_bytes {0};
+	Allocator fallback(CacheTestAllocate, CacheTestFree, CacheTestReallocate,
+	                   make_uniq<AllocationCacheTestData>(live_bytes));
+	BlockAllocator allocator(custom ? fallback : Allocator::DefaultAllocator(), BLOCK_SIZE, 4 * BLOCK_SIZE);
+	{
+		FileBuffer buffer(allocator, FileBufferType::MANAGED_BUFFER, BLOCK_SIZE / 2 - HEADER_SIZE, HEADER_SIZE);
+		CHECK(AlignPointer<Storage::SECTOR_SIZE>(buffer.InternalBuffer()) == buffer.InternalBuffer());
+		buffer.GetDataMutable()[0] = 42;
+		buffer.GetDataMutable()[buffer.Size() - 1] = 84;
+		if (custom) {
+			auto &control = fallback.GetPrivateData()->Cast<AllocationCacheTestData>();
+			control.fail_allocate = true;
+			REQUIRE_THROWS_MATCHES(buffer.Resize(BLOCK_SIZE / 4 - HEADER_SIZE, HEADER_SIZE), std::exception,
+			                       ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("allocate")));
+			control.fail_allocate = false;
+			REQUIRE(buffer.AllocSize() == BLOCK_SIZE / 2);
+		}
+		for (auto size : {BLOCK_SIZE, 2 * BLOCK_SIZE, BLOCK_SIZE / 2}) {
+			buffer.Resize(size - HEADER_SIZE, HEADER_SIZE);
+			CHECK(buffer.AllocSize() == size);
+			CHECK(AlignPointer<Storage::SECTOR_SIZE>(buffer.InternalBuffer()) == buffer.InternalBuffer());
+			CHECK(buffer.GetData()[0] == 42);
+			CHECK(buffer.GetData()[BLOCK_SIZE / 2 - HEADER_SIZE - 1] == 84);
+		}
+	}
+	allocator.FlushAll();
+	CHECK(live_bytes.load() == 0);
+}
 
 #if INTPTR_MAX == INT64_MAX
 TEST_CASE("Exact size classes preserve ownership through resize and reclamation", "[api][allocation_cache]") {

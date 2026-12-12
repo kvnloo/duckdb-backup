@@ -672,7 +672,7 @@ unique_ptr<FunctionData> DeserializeDecimalArithmetic(Deserializer &deserializer
 	if (check_overflow) {
 		bound_function.SetFunctionCallback(GetScalarDecimalFunction<OPOVERFLOWCHECK>(return_type.InternalType()));
 	} else {
-		SetNoOverflowKernel<OP>(bound_function, return_type.InternalType(), true);
+		SetNoOverflowKernel<OP>(bound_function, return_type.InternalType(), autovectorized);
 	}
 	bound_function.SetStatisticsCallback(nullptr); // TODO we likely dont want to do stats prop again
 	bound_function.SetReturnType(return_type);

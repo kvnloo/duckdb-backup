@@ -8,6 +8,9 @@
 #include "duckdb/storage/table/column_segment.hpp"
 #include "duckdb/storage/table/row_group.hpp"
 #include "duckdb/storage/table/row_group_collection.hpp"
+#include "duckdb/storage/table/scan_state.hpp"
+#include "duckdb/transaction/duck_transaction.hpp"
+#include "duckdb/transaction/local_storage.hpp"
 #include "test_helpers.hpp"
 
 using namespace duckdb;
@@ -29,6 +32,67 @@ idx_t AppendSegmentAfterGap(ClientContext &context, ColumnData &column) {
 }
 
 } // namespace
+
+TEST_CASE("Scans and fetches skip a reverted append", "[storage]") {
+	const idx_t offset = GENERATE(STANDARD_VECTOR_SIZE, STANDARD_VECTOR_SIZE + 1);
+	const bool conflict = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection writer(db), reader(db);
+	REQUIRE_NO_FAIL(writer.Query("CREATE TABLE t AS FROM range(" + to_string(offset) + ")"));
+
+	reader.BeginTransaction();
+	auto &table =
+	    Catalog::GetEntry<TableCatalogEntry>(*reader.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "t"));
+	auto &tx = DuckTransaction::Get(*reader.context, table.catalog);
+	auto &storage = table.GetStorage();
+	auto group = storage.GetRowGroupCollection()->GetRowGroup(0);
+
+	// Run the append phase of commit before the reader fixes its scan range.
+	writer.BeginTransaction();
+	REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES (42)"));
+	LocalStorage::Get(*writer.context, table.catalog).Commit(writer.context->GetContext(), nullptr);
+	REQUIRE(group->count == offset + 1);
+
+	TableScanState scan;
+	storage.InitializeScan(*reader.context, tx, scan, {StorageIndex(0)});
+	DataChunk result;
+	result.Initialize(Allocator::DefaultAllocator(), storage.GetTypes());
+	storage.Scan(tx, result, scan);
+	REQUIRE(result.size() == STANDARD_VECTOR_SIZE);
+
+	if (conflict) {
+		// A catalog conflict aborts the commit before the append gets a commit ID.
+		Connection other(db);
+		REQUIRE_NO_FAIL(other.Query("COMMENT ON TABLE t IS 'x'"));
+		REQUIRE_THROWS_WITH(writer.Commit(), Catch::Contains("another transaction has"));
+	} else {
+		REQUIRE_NO_FAIL(writer.Query("SET debug_force_commit_failure = true"));
+		REQUIRE_THROWS_WITH(writer.Commit(), Catch::Contains("Forced commit failure"));
+		REQUIRE_NO_FAIL(writer.Query("SET debug_force_commit_failure = false"));
+	}
+	REQUIRE(group->count == offset);
+
+	// A checkpoint can compress insert IDs while the reader still holds the row ID.
+	group->CompressVersionInfo(tx.GetSnapshotView().visibility_bound);
+	result.Reset();
+	storage.Scan(tx, result, scan);
+	CHECK(result.size() == offset - STANDARD_VECTOR_SIZE);
+
+	const idx_t offsets[] = {offset, 0, offset - 1, offset, 0};
+	SelectionVector batch(5);
+	REQUIRE(group->Fetch(tx, offsets, 5, batch) == 3);
+	REQUIRE(batch.get_index(0) == 1);
+	REQUIRE(batch.get_index(1) == 2);
+	REQUIRE(batch.get_index(2) == 4);
+
+	// Reusing the row ID must not make the replacement visible to the old snapshot.
+	REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES (-1)"));
+	group->CompressVersionInfo(tx.GetSnapshotView().visibility_bound);
+	REQUIRE(group->Fetch(tx, offsets, 1, batch) == 0);
+	reader.Commit();
+	auto rows = reader.Query("SELECT rowid FROM t WHERE range = -1");
+	REQUIRE(CHECK_COLUMN(rows, 0, {Value::BIGINT(offset)}));
+}
 
 TEST_CASE("Test that reverting an append to a row in a gap of the column segment tree reports corruption",
           "[storage]") {

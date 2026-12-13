@@ -1508,13 +1508,8 @@ void RowGroup::RevertAppend(idx_t new_count) {
 	if (new_count > this->count) {
 		throw InternalException("RowGroup::RevertAppend new_count out of range");
 	}
-	// set before reverting: once the reverted rows look visible, readers must already see the flag
+	// Keep the insert IDs for readers that already have a scan range or row IDs.
 	version_info->MarkRevertedAppend();
-	// version info or columns that are not loaded hold no appended rows
-	auto vinfo = GetVersionInfoIfLoaded();
-	if (vinfo) {
-		vinfo->RevertAppend(new_count);
-	}
 	for (idx_t c = 0; c < GetColumnCount(); c++) {
 		if (ColumnIsLoaded(c)) {
 			columns[c]->RevertAppend(UnsafeNumericCast<row_t>(new_count));
@@ -2242,7 +2237,9 @@ void RowGroup::CompressVersionInfo(VisibilityBound lowest_visibility_bound) {
 	if (!vinfo) {
 		return;
 	}
-	vinfo->CompressVersionIds(lowest_visibility_bound, count);
+	// After a rollback, readers can still need insert IDs past the current count.
+	const auto rows_to_check = version_info->HasRevertedAppends() ? GetRowGroupSize() : count.load();
+	vinfo->CompressVersionIds(lowest_visibility_bound, rows_to_check);
 }
 
 vector<MetaBlockPointer> RowGroup::CheckpointDeletes(RowGroupWriter &writer) {

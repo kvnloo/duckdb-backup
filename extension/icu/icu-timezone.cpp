@@ -562,9 +562,41 @@ static void BindCastFromTime(cxx::ScalarFunction::BindInput &input) {
 	ICUCasts::BindCastData(input, "TIME to TIMETZ");
 }
 
+//! Rounds nanoseconds since midnight to microseconds, away from zero like the engine's TIME_NS to TIME cast
+static int64_t RoundNanosToMicros(int64_t nanos) {
+	auto value = nanos / (Interval::NANOS_PER_MICRO / 2);
+	value += value < 0 ? -1 : 1;
+	return value / 2;
+}
+
+static void CastFromTimeNs(cxx::ScalarFunction::ExecInput &input) {
+	auto &info = input.GetBindData<ICUDateFunc::BindData>();
+	CalendarPtr calendar(info.calendar->Copy());
+
+	// the session UTC offset, as for TIME to TIMETZ
+	int32_t offset;
+	string offset_error;
+	if (!ICUDateFunc::TryGetTimeTZOffset(calendar.get(), offset)) {
+		offset_error = ICUDateFunc::TimeTZOffsetError(offset);
+	}
+	ExecuteCast<dtime_ns_t, dtime_tz_t>(input, [&](dtime_ns_t value, dtime_tz_t &result, string &error) {
+		if (!offset_error.empty()) {
+			error = offset_error;
+			return false;
+		}
+		result = dtime_tz_t(RoundNanosToMicros(value.nanos), offset);
+		return true;
+	});
+}
+
+static void BindCastFromTimeNs(cxx::ScalarFunction::BindInput &input) {
+	ICUCasts::BindCastData(input, "TIME_NS to TIMETZ");
+}
+
 void ICUToTimeTZ::AddCasts(const ICURegistration &reg) {
 	ICUCasts::Register(reg, "TIMESTAMPTZ", "TIMETZ", true, BindCastToTimeTZ, CastToTimeTZ);
 	ICUCasts::Register(reg, "TIME", "TIMETZ", true, BindCastFromTime, CastFromTime);
+	ICUCasts::Register(reg, "TIME_NS", "TIMETZ", true, BindCastFromTimeNs, CastFromTimeNs);
 }
 
 //===--------------------------------------------------------------------===//

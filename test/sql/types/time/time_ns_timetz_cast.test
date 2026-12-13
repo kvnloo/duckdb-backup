@@ -1,0 +1,57 @@
+# name: test/sql/types/time/time_ns_timetz_cast.test
+# description: TIME_NS and TIMETZ cast to each other like TIME and TIMETZ, and combine like TIMESTAMP_NS and TIMESTAMPTZ
+# group: [time]
+
+require icu
+
+statement ok
+SET Calendar='gregorian';
+
+# America/Phoenix has no daylight saving time, so the session offset is always -07
+statement ok
+SET TimeZone='America/Phoenix';
+
+# TIME_NS -> TIMETZ adds the session offset and rounds to microseconds, like TIME -> TIMETZ and TIME_NS -> TIME
+query T
+SELECT '10:00:00.123456789'::TIME_NS::TIMETZ;
+----
+10:00:00.123457-07
+
+# TIMETZ -> TIME drops the offset and keeps the time of day, as in PostgreSQL
+query T
+SELECT TIMETZ '12:00:00+05'::TIME;
+----
+12:00:00
+
+# TIMETZ -> TIME_NS does the same
+query T
+SELECT TIMETZ '12:00:00.123456+05'::TIME_NS;
+----
+12:00:00.123456
+
+# neither cast between TIME_NS and TIMETZ is implicit, as between TIMESTAMP_NS and TIMESTAMPTZ
+query II
+SELECT
+	can_cast_implicitly('10:00:00'::TIME_NS, NULL::TIMETZ),
+	can_cast_implicitly(TIMETZ '10:00:00+05', NULL::TIME_NS);
+----
+false	false
+
+# UNION ALL resolves to TIME_NS, whichever leg comes first, as TIMESTAMP_NS / TIMESTAMPTZ resolve to TIMESTAMP_NS
+query TT
+SELECT c, typeof(c) FROM (SELECT '10:00:00'::TIME_NS AS c UNION ALL SELECT TIMETZ '11:00:00+05');
+----
+10:00:00	TIME_NS
+11:00:00	TIME_NS
+
+query TT
+SELECT c, typeof(c) FROM (SELECT TIMETZ '11:00:00+05' AS c UNION ALL SELECT '10:00:00'::TIME_NS);
+----
+11:00:00	TIME_NS
+10:00:00	TIME_NS
+
+# coalesce raises a binder error, as for TIMESTAMP_NS and TIMESTAMPTZ
+statement error
+SELECT coalesce('10:00:00'::TIME_NS, TIMETZ '10:00:00+05');
+----
+Cannot mix values of type TIME_NS and TIME WITH TIME ZONE

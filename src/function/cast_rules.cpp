@@ -20,6 +20,12 @@ static int64_t TargetTypeCost(const LogicalType &type) {
 		return 105;
 	case LogicalTypeId::BIGNUM:
 		return 106;
+	case LogicalTypeId::TIME_NS:
+		return 116;
+	case LogicalTypeId::TIME:
+		return 117;
+	case LogicalTypeId::TIME_TZ:
+		return 118;
 	case LogicalTypeId::TIMESTAMP_NS:
 		return 119;
 	case LogicalTypeId::TIMESTAMP:
@@ -308,6 +314,25 @@ static int64_t ImplicitCastTimestampTz(const LogicalType &to) {
 	switch (to.id()) {
 	case LogicalTypeId::TIMESTAMP_TZ_NS:
 		// like TIMESTAMP to TIMESTAMP_NS: a TIMESTAMPTZ combines with a TIMESTAMPTZ_NS at nanosecond precision
+		return TargetTypeCost(to);
+	default:
+		return -1;
+	}
+}
+
+static int64_t ImplicitCastTime(const LogicalType &to) {
+	switch (to.id()) {
+	case LogicalTypeId::TIME_NS:
+	case LogicalTypeId::TIME_TZ:
+		return TargetTypeCost(to);
+	default:
+		return -1;
+	}
+}
+
+static int64_t ImplicitCastTimeNS(const LogicalType &to) {
+	switch (to.id()) {
+	case LogicalTypeId::TIME:
 		return TargetTypeCost(to);
 	default:
 		return -1;
@@ -654,6 +679,10 @@ int64_t CastRules::ImplicitCast(const LogicalType &from, const LogicalType &to) 
 		return ImplicitCastTimestamp(to);
 	case LogicalTypeId::TIMESTAMP_TZ:
 		return ImplicitCastTimestampTz(to);
+	case LogicalTypeId::TIME:
+		return ImplicitCastTime(to);
+	case LogicalTypeId::TIME_NS:
+		return ImplicitCastTimeNS(to);
 	case LogicalTypeId::BIGNUM:
 		return ImplicitCastBignum(to);
 	case LogicalTypeId::VARIANT:

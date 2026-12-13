@@ -633,6 +633,8 @@ template <>
 DUCKDB_API bool TryCast::Operation(dtime_ns_t input, dtime_ns_t &result, bool strict);
 template <>
 DUCKDB_API bool TryCast::Operation(dtime_ns_t input, dtime_t &result, bool strict);
+template <>
+DUCKDB_API bool TryCast::Operation(dtime_ns_t input, dtime_tz_t &result, bool strict);
 
 //===--------------------------------------------------------------------===//
 // Time With Time Zone Casts (Offset)
@@ -641,6 +643,8 @@ template <>
 DUCKDB_API bool TryCast::Operation(dtime_tz_t input, dtime_t &result, bool strict);
 template <>
 DUCKDB_API bool TryCast::Operation(dtime_tz_t input, dtime_tz_t &result, bool strict);
+template <>
+DUCKDB_API bool TryCast::Operation(dtime_tz_t input, dtime_ns_t &result, bool strict);
 
 //===--------------------------------------------------------------------===//
 // Timestamp Casts

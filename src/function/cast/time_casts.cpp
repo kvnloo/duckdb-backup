@@ -82,6 +82,9 @@ BoundCastInfo DefaultCasts::TimeNsCastSwitch(BindCastInput &input, const Logical
 	case LogicalTypeId::TIME:
 		// time (ns) to time (µs)
 		return BoundCastInfo(&VectorCastHelpers::TryCastLoop<dtime_ns_t, dtime_t, duckdb::TryCast>);
+	case LogicalTypeId::TIME_TZ:
+		// time (ns) to time with time zone
+		return BoundCastInfo(&VectorCastHelpers::TryCastLoop<dtime_ns_t, dtime_tz_t, duckdb::TryCast>);
 	default:
 		return TryVectorNullCast;
 	}
@@ -97,6 +100,9 @@ BoundCastInfo DefaultCasts::TimeTzCastSwitch(BindCastInput &input, const Logical
 	case LogicalTypeId::TIME:
 		// time with time zone to time
 		return BoundCastInfo(&VectorCastHelpers::TryCastLoop<dtime_tz_t, dtime_t, duckdb::TryCast>);
+	case LogicalTypeId::TIME_NS:
+		// time with time zone to time (ns)
+		return BoundCastInfo(&VectorCastHelpers::TryCastLoop<dtime_tz_t, dtime_ns_t, duckdb::TryCast>);
 	default:
 		return TryVectorNullCast;
 	}

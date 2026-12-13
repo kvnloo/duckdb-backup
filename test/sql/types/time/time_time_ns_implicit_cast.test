@@ -1,0 +1,74 @@
+# name: test/sql/types/time/time_time_ns_implicit_cast.test
+# description: TIME and TIME_NS cast implicitly to each other and combine to TIME_NS, like TIMESTAMP and TIMESTAMP_NS
+# group: [time]
+
+# the implicit casts exist in both directions, as between TIMESTAMP and TIMESTAMP_NS
+query II
+SELECT
+	can_cast_implicitly(TIME '10:00:00.123456', NULL::TIME_NS),
+	can_cast_implicitly('10:00:00.123456789'::TIME_NS, NULL::TIME);
+----
+true	true
+
+# = gives the same result in both operand orders
+query IIII
+SELECT
+	TIME '10:00:00.123456' = '10:00:00.123456789'::TIME_NS,
+	'10:00:00.123456789'::TIME_NS = TIME '10:00:00.123456',
+	TIME '10:00:00.123456' = '10:00:00.123456'::TIME_NS,
+	'10:00:00.123456'::TIME_NS = TIME '10:00:00.123456';
+----
+false	false	true	true
+
+# < binds and compares at nanosecond precision
+query II
+SELECT
+	TIME '10:00:00.123456' < '10:00:00.123456789'::TIME_NS,
+	'10:00:00.123456789'::TIME_NS < TIME '10:00:00.123456';
+----
+true	false
+
+# CASE resolves to TIME_NS
+query TT
+SELECT
+	CASE WHEN true THEN TIME '10:00:00.123456' ELSE '10:00:00.123456789'::TIME_NS END,
+	typeof(CASE WHEN true THEN TIME '10:00:00.123456' ELSE '10:00:00.123456789'::TIME_NS END);
+----
+10:00:00.123456	TIME_NS
+
+# coalesce resolves to TIME_NS
+query TT
+SELECT
+	coalesce(TIME '10:00:00.123456', '10:00:00.123456789'::TIME_NS),
+	typeof(coalesce(TIME '10:00:00.123456', '10:00:00.123456789'::TIME_NS));
+----
+10:00:00.123456	TIME_NS
+
+# a list literal resolves to TIME_NS[], whichever element comes first
+query TT
+SELECT
+	typeof([TIME '10:00:00.123456', '10:00:00.123456789'::TIME_NS]),
+	typeof(['10:00:00.123456789'::TIME_NS, TIME '10:00:00.123456']);
+----
+TIME_NS[]	TIME_NS[]
+
+# UNION ALL resolves to TIME_NS, whichever leg comes first
+query T
+SELECT typeof(c) FROM (SELECT TIME '10:00:00.123456' AS c UNION ALL SELECT '10:00:00.123456789'::TIME_NS) LIMIT 1;
+----
+TIME_NS
+
+query T
+SELECT typeof(c) FROM (SELECT '10:00:00.123456789'::TIME_NS AS c UNION ALL SELECT TIME '10:00:00.123456') LIMIT 1;
+----
+TIME_NS
+
+# a TIME argument prefers a TIME_NS overload over a TIMETZ overload,
+# as a TIMESTAMP argument prefers TIMESTAMP_NS over TIMESTAMPTZ
+statement ok
+CREATE MACRO pick(x TIME_NS) AS 'TIME_NS', (x TIMETZ) AS 'TIMETZ';
+
+query T
+SELECT pick(TIME '10:00:00');
+----
+TIME_NS

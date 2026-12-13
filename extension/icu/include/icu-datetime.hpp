@@ -19,6 +19,7 @@
 namespace duckdb_icu {
 
 using duckdb::cxx::date_t;
+using duckdb::cxx::dtime_ns_t;
 using duckdb::cxx::dtime_t;
 using duckdb::cxx::dtime_tz_t;
 using duckdb::cxx::interval_t;

@@ -1105,6 +1105,16 @@ bool TryCast::Operation(dtime_t input, dtime_tz_t &result, bool strict) {
 	return true;
 }
 
+template <>
+bool TryCast::Operation(dtime_ns_t input, dtime_tz_t &result, bool strict) {
+	// time (ns) to time with time zone, rounded to microseconds like time (ns) to time
+	dtime_t time;
+	if (!TryCast::Operation(input, time, strict)) {
+		return false;
+	}
+	return TryCast::Operation(time, result, strict);
+}
+
 //===--------------------------------------------------------------------===//
 // Cast From Time With Time Zone (Offset)
 //===--------------------------------------------------------------------===//
@@ -1118,6 +1128,16 @@ template <>
 bool TryCast::Operation(dtime_tz_t input, dtime_t &result, bool strict) {
 	result = input.time();
 	return true;
+}
+
+template <>
+bool TryCast::Operation(dtime_tz_t input, dtime_ns_t &result, bool strict) {
+	// time with time zone to time (ns): drop the offset, like time with time zone to time
+	dtime_t time;
+	if (!TryCast::Operation(input, time, strict)) {
+		return false;
+	}
+	return TryCast::Operation(time, result, strict);
 }
 
 //===--------------------------------------------------------------------===//

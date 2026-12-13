@@ -55,18 +55,24 @@ idx_t RowVersionManager::GetSelVector(ScanOptions options, idx_t vector_idx, Sel
 	return chunk_info->GetSelVector(options, sel_vector, max_count);
 }
 
-idx_t RowVersionManager::GetVisibleRows(TransactionData transaction, const idx_t *offsets, idx_t count,
-                                        SelectionVector &visible_sel) {
+idx_t RowVersionManager::GetVisibleRows(TransactionData transaction, const atomic<idx_t> &row_group_count,
+                                        const idx_t *offsets, idx_t count, SelectionVector &visible_sel) {
 	if (count == 0) {
 		return 0;
 	}
 	const lock_guard<mutex> lock(version_lock);
+	// Recheck the range under the lock: rollback may have removed a whole version vector.
+	const auto row_count = row_group_count.load();
 	idx_t visible_count = 0;
 	idx_t idx = 0;
 	while (idx < count) {
+		if (offsets[idx] >= row_count) {
+			idx++;
+			continue;
+		}
 		const idx_t vector_idx = offsets[idx] / STANDARD_VECTOR_SIZE;
 		const idx_t base = vector_idx * STANDARD_VECTOR_SIZE;
-		const idx_t vector_end = base + STANDARD_VECTOR_SIZE;
+		const idx_t vector_end = MinValue<idx_t>(base + STANDARD_VECTOR_SIZE, row_count);
 		// The first position after the current same-version-vector run.
 		idx_t next_idx = idx + 1;
 		// Extend the run while offsets remain within the same version-info vector.

@@ -8,6 +8,7 @@
 #include "duckdb/storage/table/column_segment.hpp"
 #include "duckdb/storage/table/row_group.hpp"
 #include "duckdb/storage/table/row_group_collection.hpp"
+#include "duckdb/transaction/duck_transaction.hpp"
 #include "test_helpers.hpp"
 
 using namespace duckdb;
@@ -29,6 +30,31 @@ idx_t AppendSegmentAfterGap(ClientContext &context, ColumnData &column) {
 }
 
 } // namespace
+
+TEST_CASE("Fetch skips a row ID from a reverted append", "[storage]") {
+	DuckDB db(nullptr);
+	Connection writer(db), reader(db);
+	REQUIRE_NO_FAIL(writer.Query("CREATE TABLE t AS FROM range(" + to_string(STANDARD_VECTOR_SIZE) + ")"));
+
+	reader.BeginTransaction();
+	auto &table =
+	    Catalog::GetEntry<TableCatalogEntry>(*reader.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "t"));
+	auto &tx = DuckTransaction::Get(*reader.context, table.catalog);
+	auto group = table.GetStorage().GetRowGroupCollection()->GetRowGroup(0);
+
+	REQUIRE_NO_FAIL(writer.Query("SET debug_force_commit_failure = true"));
+	auto insert = writer.Query("INSERT INTO t VALUES (42)");
+	REQUIRE_FAIL(insert);
+	REQUIRE_THAT(insert->GetError(), Catch::Contains("Forced commit failure"));
+	REQUIRE_NO_FAIL(writer.Query("SET debug_force_commit_failure = false"));
+	REQUIRE(group->count == STANDARD_VECTOR_SIZE);
+
+	// Simulate a reader that collected the first offset of the next vector before rollback.
+	const idx_t offset = STANDARD_VECTOR_SIZE;
+	SelectionVector visible(1);
+	REQUIRE(group->Fetch(tx, &offset, 1, visible) == 0);
+	reader.Commit();
+}
 
 TEST_CASE("Test that reverting an append to a row in a gap of the column segment tree reports corruption",
           "[storage]") {

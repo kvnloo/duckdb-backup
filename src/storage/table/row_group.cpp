@@ -1455,7 +1455,7 @@ idx_t RowGroup::Fetch(TransactionData transaction, const idx_t *offsets, idx_t f
 		// No version info at all, which means every row is visible.
 		return fetch_count;
 	}
-	return vinfo->GetVisibleRows(transaction, offsets, fetch_count, visible_sel);
+	return vinfo->GetVisibleRows(transaction, count, offsets, fetch_count, visible_sel);
 }
 
 void RowGroup::FetchRows(TransactionData transaction, ColumnFetchState &state, const vector<StorageIndex> &column_ids,
@@ -1508,8 +1508,9 @@ void RowGroup::RevertAppend(idx_t new_count) {
 	if (new_count > this->count) {
 		throw InternalException("RowGroup::RevertAppend new_count out of range");
 	}
-	// set before reverting: once the reverted rows look visible, readers must already see the flag
+	// Publish the rollback and the shorter range before removing the insert IDs.
 	version_info->MarkRevertedAppend();
+	SetCount(new_count);
 	// version info or columns that are not loaded hold no appended rows
 	auto vinfo = GetVersionInfoIfLoaded();
 	if (vinfo) {
@@ -1523,7 +1524,6 @@ void RowGroup::RevertAppend(idx_t new_count) {
 	if (transient) {
 		*transient = SuballocationBlock();
 	}
-	SetCount(new_count);
 	Verify();
 }
 

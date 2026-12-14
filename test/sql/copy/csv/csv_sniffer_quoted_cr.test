@@ -1,0 +1,26 @@
+# name: test/sql/copy/csv/csv_sniffer_quoted_cr.test
+# description: CSV sniffer should ignore CR/LF inside quoted fields when detecting new_line
+# group: [csv]
+
+statement ok
+COPY (SELECT '"a' || chr(13) || 'b",c' || chr(10) || 'd,e') TO '{TEST_DIR}/quoted_cr_lf.csv' (HEADER false, QUOTE '', ESCAPE '', DELIM '|', NEW_LINE '\n');
+
+query II
+FROM read_csv('{TEST_DIR}/quoted_cr_lf.csv');
+----
+d	e
+
+query II
+SELECT replace(column0, chr(13), '<CR>'), column1 FROM read_csv('{TEST_DIR}/quoted_cr_lf.csv', header = false);
+----
+a<CR>b	c
+d	e
+
+statement ok
+COPY (SELECT '"a' || chr(10) || 'b",c' || chr(13) || chr(10) || 'd,e') TO '{TEST_DIR}/quoted_lf_crlf.csv' (HEADER false, QUOTE '', ESCAPE '', DELIM '|', NEW_LINE '\r\n');
+
+query II
+SELECT replace(column0, chr(10), '<LF>'), column1 FROM read_csv('{TEST_DIR}/quoted_lf_crlf.csv', header = false);
+----
+a<LF>b	c
+d	e

@@ -579,22 +579,50 @@ NewLineIdentifier CSVSniffer::DetectNewLineDelimiter(CSVBufferManager &buffer_ma
 	// Get first buffer
 	auto buffer = buffer_manager.GetBuffer(0);
 	auto buffer_ptr = buffer->Ptr();
-	bool carriage_return = false;
-	bool n = false;
+	struct NewLineMatch {
+		bool cr = false;
+		bool lf = false;
+		bool done = false;
+		void Feed(char c) {
+			if (done) {
+				return;
+			}
+			if (c == '\r') {
+				cr = true;
+			} else if (c == '\n') {
+				lf = true;
+				done = true;
+			} else if (cr) {
+				done = true;
+			}
+		}
+	} unquoted, quoted;
+
+	bool in_quotes = false;
 	for (idx_t i = 0; i < buffer->actual_size; i++) {
-		if (buffer_ptr[i] == '\r') {
-			carriage_return = true;
-		} else if (buffer_ptr[i] == '\n') {
-			n = true;
-			break;
-		} else if (carriage_return) {
+		char c = buffer_ptr[i];
+		if (c == '"') {
+			in_quotes = !in_quotes;
+			continue;
+		}
+		if (in_quotes) {
+			if (c == '\\' && i + 1 < buffer->actual_size) {
+				i++;
+			} else {
+				quoted.Feed(c);
+			}
+			continue;
+		}
+		unquoted.Feed(c);
+		if (unquoted.done) {
 			break;
 		}
 	}
-	if (carriage_return && n) {
+	const auto &match = (unquoted.cr || unquoted.lf || !in_quotes) ? unquoted : quoted;
+	if (match.cr && match.lf) {
 		return NewLineIdentifier::CARRY_ON;
 	}
-	if (carriage_return) {
+	if (match.cr) {
 		return NewLineIdentifier::SINGLE_R;
 	}
 	return NewLineIdentifier::SINGLE_N;

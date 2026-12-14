@@ -71,6 +71,7 @@ TEST_CASE("Scans and fetches skip a reverted append", "[storage]") {
 		REQUIRE_NO_FAIL(writer.Query("SET debug_force_commit_failure = false"));
 	}
 	REQUIRE(group->count == offset);
+	REQUIRE(group->HasRevertedAppendReaders());
 
 	// A checkpoint can compress insert IDs while the reader still holds the row ID.
 	group->CompressVersionInfo(tx.GetSnapshotView().visibility_bound);
@@ -89,9 +90,14 @@ TEST_CASE("Scans and fetches skip a reverted append", "[storage]") {
 	REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES (-1)"));
 	group->CompressVersionInfo(tx.GetSnapshotView().visibility_bound);
 	REQUIRE(group->Fetch(tx, offsets, 1, batch) == 0);
-	reader.Commit();
-	auto rows = reader.Query("SELECT rowid FROM t WHERE range = -1");
+
+	// A newer snapshot sees the replacement and does not keep the reverted tail alive.
+	writer.BeginTransaction();
+	auto rows = writer.Query("SELECT rowid FROM t WHERE range = -1");
 	REQUIRE(CHECK_COLUMN(rows, 0, {Value::BIGINT(offset)}));
+	reader.Commit();
+	REQUIRE_FALSE(group->HasRevertedAppendReaders());
+	writer.Commit();
 }
 
 TEST_CASE("Test that reverting an append to a row in a gap of the column segment tree reports corruption",

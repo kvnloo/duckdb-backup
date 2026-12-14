@@ -1368,8 +1368,7 @@ void RowGroup::Scan(CollectionScanState &state, DataChunk &result, TableScanType
 // RowGroupVersionInfo
 //===--------------------------------------------------------------------===//
 RowGroupVersionInfo::RowGroupVersionInfo(vector<MetaBlockPointer> deletes_pointers_p)
-    : deletes_pointers(std::move(deletes_pointers_p)), deletes_is_loaded(false), has_reverted_appends(false),
-      version_info(nullptr) {
+    : deletes_pointers(std::move(deletes_pointers_p)), deletes_is_loaded(false), version_info(nullptr) {
 }
 
 bool RowGroupVersionInfo::HasUnloadedDeletes() const {
@@ -1509,7 +1508,7 @@ void RowGroup::RevertAppend(idx_t new_count) {
 		throw InternalException("RowGroup::RevertAppend new_count out of range");
 	}
 	// Keep the insert IDs for readers that already have a scan range or row IDs.
-	version_info->MarkRevertedAppend();
+	version_info->MarkRevertedAppend(DuckTransactionManager::Get(GetCollection().GetAttached()).NextStartTime());
 	for (idx_t c = 0; c < GetColumnCount(); c++) {
 		if (ColumnIsLoaded(c)) {
 			columns[c]->RevertAppend(UnsafeNumericCast<row_t>(new_count));
@@ -2228,6 +2227,14 @@ PersistentRowGroupData RowGroup::SerializeRowGroupInfo(idx_t row_group_start) co
 	return result;
 }
 
+bool RowGroup::HasRevertedAppendReaders() const {
+	if (!version_info->HasRevertedAppends()) {
+		return false;
+	}
+	auto &transaction_manager = DuckTransactionManager::Get(GetCollection().GetAttached());
+	return version_info->HasRevertedAppends(transaction_manager.LowestRemainingStart());
+}
+
 void RowGroup::CompressVersionInfo(VisibilityBound lowest_visibility_bound) {
 	if (HasUnloadedDeletes()) {
 		// deletes were not loaded - they are still stored in their compact serialized form
@@ -2237,8 +2244,7 @@ void RowGroup::CompressVersionInfo(VisibilityBound lowest_visibility_bound) {
 	if (!vinfo) {
 		return;
 	}
-	// After a rollback, readers can still need insert IDs past the current count.
-	const auto rows_to_check = version_info->HasRevertedAppends() ? GetRowGroupSize() : count.load();
+	const auto rows_to_check = HasRevertedAppendReaders() ? GetRowGroupSize() : count.load();
 	vinfo->CompressVersionIds(lowest_visibility_bound, rows_to_check);
 }
 

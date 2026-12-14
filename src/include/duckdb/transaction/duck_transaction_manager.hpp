@@ -57,6 +57,13 @@ public:
 	transaction_t GetLastCommit() const {
 		return last_commit;
 	}
+	//! Transactions that start after this call receive at least this timestamp.
+	transaction_t NextStartTime() const {
+		return current_start_timestamp.load(std::memory_order_relaxed);
+	}
+	transaction_t LowestRemainingStart() const {
+		return lowest_remaining_start;
+	}
 	//! Wait until every published commit is durable. Called under the commit lock, so no new commit can
 	//! enter its sync window and the wait is bounded by the syncs in flight
 	void WaitForDurability();
@@ -106,8 +113,8 @@ protected:
 	};
 
 private:
-	//! Generates a new commit timestamp
-	transaction_t GetCommitTimestamp();
+	//! Allocate a start or commit timestamp under the transaction lock.
+	transaction_t NextTimestamp();
 	//! Remove the given transaction from the list of active transactions and return any cleanup work.
 	//! Reserves all required space before mutating the transaction lists so allocation failures leave them intact.
 	unique_ptr<DuckCleanupInfo> RemoveTransaction(DuckTransaction &transaction, bool store_transaction);
@@ -142,8 +149,8 @@ private:
 	DurableSnapshot GetDurableSnapshot();
 
 private:
-	//! The current start timestamp used by transactions
-	transaction_t current_start_timestamp;
+	//! Rollback can read the next timestamp without acquiring the transaction lock.
+	atomic<transaction_t> current_start_timestamp;
 	//! The current transaction ID used by transactions
 	transaction_t current_transaction_id;
 	//! The lowest bound any active transaction reads at. A version preceding it is visible to

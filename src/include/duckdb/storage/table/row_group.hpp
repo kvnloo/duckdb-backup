@@ -115,19 +115,20 @@ public:
 	const vector<MetaBlockPointer> &GetDeletesPointers() const {
 		return deletes_pointers;
 	}
-	//! Whether an append was reverted, which can leave column statistics broader than the rows
-	bool HasRevertedAppends() const {
-		return has_reverted_appends;
+	//! Statistics must account for any rollback, even after the last pre-rollback reader finishes.
+	bool HasRevertedAppends(transaction_t oldest_start = 0) const {
+		return oldest_start < revert_bound;
 	}
-	void MarkRevertedAppend() {
-		has_reverted_appends = true;
+	void MarkRevertedAppend(transaction_t next_start) {
+		revert_bound = next_start;
 	}
 
 private:
 	mutex lock;
 	vector<MetaBlockPointer> deletes_pointers;
 	atomic<bool> deletes_is_loaded;
-	atomic<bool> has_reverted_appends;
+	//! Readers that started before this timestamp can still hold reverted row IDs.
+	atomic<transaction_t> revert_bound {0};
 	shared_ptr<RowVersionManager> owned_version_info;
 	atomic<optional_ptr<RowVersionManager>> version_info;
 };
@@ -319,6 +320,8 @@ public:
 	idx_t GetColumnCount() const;
 
 	vector<MetaBlockPointer> CheckpointDeletes(RowGroupWriter &writer);
+	//! Whether a transaction active at the last append rollback can still hold offsets past the row count.
+	bool HasRevertedAppendReaders() const;
 	//! Attempts to compress the version information of the row group. Insert and delete ids that precede
 	//! lowest_visibility_bound look the same to every active and future transaction, so they can be
 	//! collapsed into constants

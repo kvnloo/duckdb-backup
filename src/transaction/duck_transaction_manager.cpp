@@ -54,7 +54,7 @@ DuckTransactionManager::DuckTransactionManager(AttachedDatabase &db) : Transacti
 	// the first timestamp a real transaction can draw: one past the bootstrap stamp, which is also
 	// the bound the system transaction reads at
 	current_start_timestamp = SYSTEM_TRANSACTION_TIMESTAMP + 1;
-	lowest_remaining_start = current_start_timestamp;
+	lowest_remaining_start = NextStartTime();
 	last_commit = SYSTEM_TRANSACTION_TIMESTAMP;
 	// transaction ID starts very high:
 	// it should be much higher than the current start timestamp
@@ -94,7 +94,7 @@ Transaction &DuckTransactionManager::StartTransaction(Context &context, MetaTran
 	} // LCOV_EXCL_STOP
 
 	// obtain the start time and transaction ID of this transaction
-	transaction_t start_time = current_start_timestamp++;
+	transaction_t start_time = NextTimestamp();
 	transaction_t transaction_id = current_transaction_id++;
 	// snapshots must not observe commits that are not yet durable, nor a newer catalog version
 	auto durable = GetDurableSnapshot();
@@ -347,8 +347,10 @@ unique_ptr<StorageLockKey> DuckTransactionManager::TryGetVacuumLock() {
 	return vacuum_lock.TryGetExclusiveLock();
 }
 
-transaction_t DuckTransactionManager::GetCommitTimestamp() {
-	return current_start_timestamp++;
+transaction_t DuckTransactionManager::NextTimestamp() {
+	const auto timestamp = NextStartTime();
+	current_start_timestamp.store(timestamp + 1, std::memory_order_relaxed);
+	return timestamp;
 }
 
 bool DuckTransactionManager::HasUnsyncedCommits() {
@@ -510,7 +512,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	}
 	// obtain a commit id for the transaction
 	CommitInfo info;
-	info.commit_id = GetCommitTimestamp();
+	info.commit_id = NextTimestamp();
 
 	// commit the UndoBuffer of the transaction
 	if (!error.HasError()) {

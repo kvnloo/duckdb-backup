@@ -812,8 +812,7 @@ TEST_CASE("Plans stay readable when an aggregate or window function changes its 
 	writer.Rollback();
 }
 
-TEST_CASE("A copied plan keeps statistics-proven decimal kernels off the dense path",
-          "[serialization][function_invocation]") {
+TEST_CASE("A copied plan of a statistics-proven decimal kernel stays exact", "[serialization][function_invocation]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE decimal_dense AS SELECT (CASE WHEN i % 2 = 0 THEN 1 ELSE "

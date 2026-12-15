@@ -33,6 +33,7 @@
 #include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/storage/table/append_state.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
+#include "duckdb/transaction/duck_transaction_manager.hpp"
 #include "duckdb/main/database.hpp"
 
 namespace duckdb {
@@ -736,28 +737,22 @@ void ColumnData::RevertAppend(row_t new_count_p) {
 		D_ASSERT(new_count == last_segment_node->GetRowStart() + last_segment.count);
 		return;
 	}
-	// find the segment index that the current row belongs to
-	idx_t segment_index = data.GetSegmentIndex(l, new_count);
-	auto segment = data.GetSegmentByIndex(l, UnsafeNumericCast<int64_t>(segment_index));
-	if (segment->GetRowStart() == new_count) {
-		// we are truncating exactly this segment - erase it entirely
-		data.EraseSegments(l, segment_index);
-		if (segment_index > 0) {
-			// if we have a previous segment, we need to update the next pointer
-			auto previous_segment = data.GetSegmentByIndex(l, UnsafeNumericCast<int64_t>(segment_index - 1));
-			previous_segment->SetNext(nullptr);
+	auto segment = data.GetSegment(l, new_count);
+	const bool truncate_segment = segment->GetRowStart() < new_count;
+	const auto first_removed = segment->GetIndex() + (truncate_segment ? 1 : 0);
+	auto &nodes = data.ReferenceLoadedSegmentsMutable(l);
+	if (first_removed < nodes.size()) {
+		if (first_removed > 0) {
+			nodes[first_removed - 1]->SetNext(nullptr);
 		}
-	} else {
-		// we need to truncate within the segment
-		// remove any segments AFTER this segment: they should be deleted entirely
-		data.EraseSegments(l, segment_index + 1);
-
+		DuckTransactionManager::Get(info.GetDB()).RetainRevertedSegments(nodes, first_removed);
+		data.EraseSegments(l, first_removed);
+	}
+	if (truncate_segment) {
 		auto &transient = segment->GetNode();
 		D_ASSERT(transient.GetSegmentType() == ColumnSegmentType::TRANSIENT);
-		segment->SetNext(nullptr);
 		transient.RevertAppend(new_count - segment->GetRowStart());
 	}
-
 	this->count = new_count;
 }
 

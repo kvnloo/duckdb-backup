@@ -11,14 +11,18 @@
 #include "duckdb/transaction/transaction_manager.hpp"
 #include "duckdb/storage/storage_lock.hpp"
 #include "duckdb/common/enums/checkpoint_type.hpp"
+#include "duckdb/common/map.hpp"
 #include "duckdb/common/queue.hpp"
 
 #include <condition_variable>
 
 namespace duckdb {
+class ColumnSegment;
 class DataTable;
 class DuckTransactionManager;
 class DuckTransaction;
+template <class T>
+struct SegmentNode;
 struct UndoBufferProperties;
 
 //! CleanupInfo collects transactions awaiting cleanup.
@@ -76,6 +80,8 @@ public:
 	void ResetActiveCheckpoint(bool checkpoint_succeeded);
 	//! Hands dropped tables over to the running checkpoint, which frees them. False if none runs: the commit does
 	bool DeferDroppedTables(const vector<shared_ptr<DataTable>> &tables);
+	//! Keep detached column segments alive while an older scan can still point into them.
+	void RetainRevertedSegments(vector<unique_ptr<SegmentNode<ColumnSegment>>> &nodes, idx_t first);
 	//! The next start time, and the earliest of the active transactions: the same if none, 0 if a cleanup waits
 	void GetStartTimes(transaction_t &next_start, transaction_t &lowest_active_start);
 
@@ -199,6 +205,8 @@ private:
 	//! E.g., if one transaction drops a table, and another creates a table,
 	//! inverting the cleanup order can result in catalog errors.
 	queue<unique_ptr<DuckCleanupInfo>> cleanup_queue;
+	//! Guarded by cleanup_queue_lock, grouped by the last transaction start before detachment.
+	map<transaction_t, vector<unique_ptr<SegmentNode<ColumnSegment>>>> reverted_segments;
 
 protected:
 	virtual void OnCommitCheckpointDecision(const CheckpointDecision &decision, DuckTransaction &transaction) {

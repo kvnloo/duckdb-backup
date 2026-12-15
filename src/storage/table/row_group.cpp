@@ -35,6 +35,7 @@
 #include "duckdb/storage/table/row_id_column_data.hpp"
 #include "duckdb/storage/table/row_number_column_data.hpp"
 #include "duckdb/storage/table/row_group_collection.hpp"
+#include "duckdb/storage/table/row_group_segment_tree.hpp"
 #include "duckdb/main/settings.hpp"
 
 #include "duckdb/common/storage_compatibility.hpp"
@@ -937,12 +938,27 @@ void RowGroup::CollectAssignmentBlocks(CollectionScanState &state, PrefetchState
 	}
 }
 
+static void RestrictScanToRevertedEnd(CollectionScanState &state) {
+	if (!state.row_groups) {
+		return;
+	}
+	const auto reverted_end = state.row_groups->reverted_end.load();
+	if (reverted_end >= state.max_row) {
+		return;
+	}
+	state.max_row = reverted_end;
+	const auto row_group_start = state.GetRowGroup()->GetRowStart();
+	state.max_row_group_row =
+	    state.max_row > row_group_start ? MinValue(state.max_row_group_row, state.max_row - row_group_start) : 0;
+}
+
 bool RowGroup::PrepareScan(ScanOptions options, CollectionScanState &state) {
 	auto &prepared = state.prepared_vector;
 	if (prepared.prepare_state != VectorPrepareState::NONE) {
 		return true;
 	}
 	while (true) {
+		RestrictScanToRevertedEnd(state);
 		const idx_t remaining_rows = state.RemainingAssignmentRows();
 		if (remaining_rows == 0) {
 			// exceeded the amount of rows to scan
@@ -1285,6 +1301,14 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 			return;
 		}
 	}
+	annotated_shared_lock<annotated_shared_mutex> scan_guard(scan_lock);
+	RestrictScanToRevertedEnd(state);
+	const auto vector_start = state.vector_index * STANDARD_VECTOR_SIZE;
+	if (vector_start >= state.max_row_group_row ||
+	    state.prepared_vector.max_count > state.max_row_group_row - vector_start) {
+		state.prepared_vector.Reset();
+		return;
+	}
 	auto &columns = projection ? projection->scratch : result;
 	const auto &column_ids = state.GetColumnIds();
 	auto &filter_info = state.GetFilterInfo();
@@ -1527,6 +1551,7 @@ void RowGroup::CommitAppend(transaction_t commit_id, idx_t row_group_start, idx_
 }
 
 void RowGroup::RevertAppend(idx_t new_count) {
+	annotated_lock_guard<annotated_shared_mutex> scan_guard(scan_lock);
 	if (new_count > this->count) {
 		throw InternalException("RowGroup::RevertAppend new_count out of range");
 	}

@@ -359,6 +359,8 @@ private:
 	unique_ptr<RowGroup> CreateNewRowGroupCopy(RowGroupCollection &new_collection, idx_t new_column_count);
 
 private:
+	//! Prevent a scan from observing columns while a rollback truncates them.
+	annotated_shared_mutex scan_lock;
 	mutable mutex row_group_lock;
 	//! Held while an update writes its columns, so concurrent updates of a row never mix their columns
 	mutex update_lock;

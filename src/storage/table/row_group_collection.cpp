@@ -889,6 +889,7 @@ void RowGroupCollection::RevertAppendInternal(idx_t new_end_idx) {
 	}
 	D_ASSERT(new_end_idx >= row_groups->GetBaseRowId());
 	auto reverted_row_groups = make_shared_ptr<RowGroupSegmentTree>(*this, row_groups->GetBaseRowId());
+	row_groups->reverted_end = new_end_idx;
 	auto rlock = reverted_row_groups->Lock();
 	idx_t new_total_rows = 0;
 	for (auto &entry : row_groups->SegmentNodes(l)) {

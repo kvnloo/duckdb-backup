@@ -9,7 +9,8 @@
 #pragma once
 
 #include "duckdb/common/common.hpp"
-#include "duckdb/common/types/value.hpp"
+#include "duckdb/common/types/string_type.hpp"
+#include "utf8proc_wrapper.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
 
 namespace duckdb {
@@ -24,7 +25,7 @@ public:
 	DUCKDB_API void Move(StringHeap &other);
 
 	inline string_t AddString(const char *data, idx_t len) {
-		D_ASSERT(Value::StringIsValid(data, len));
+		D_ASSERT(Utf8Proc::IsValid(data, len));
 		return AddBlob(data, len);
 	}
 
@@ -37,7 +38,7 @@ public:
 	}
 
 	inline string_t AddString(const string_t &data) {
-		D_ASSERT(Value::StringIsValid(data.GetData(), data.GetSize()));
+		D_ASSERT(Utf8Proc::IsValid(data.GetData(), data.GetSize()));
 		return AddBlob(data);
 	}
 

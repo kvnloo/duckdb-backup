@@ -93,6 +93,10 @@ public:
 	                unique_ptr<Tokenizer> &&tokenizer, compiled_rules_map_t &&rules, const Matcher &program_matcher,
 	                const Matcher &top_level_statement_matcher);
 	static shared_ptr<CompiledGrammar> Create(const vector<reference<GrammarExtension>> &grammar_extensions);
+	//! Compiles `grammar` with the changes of the extensions applied to it, where the other overloads start from the
+	//! default grammar
+	static shared_ptr<CompiledGrammar> Create(ParsedGrammar grammar,
+	                                          const vector<reference<GrammarExtension>> &grammar_extensions);
 
 public:
 	const Matcher &ProgramMatcher() const {

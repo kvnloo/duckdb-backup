@@ -667,7 +667,11 @@ const GrammarClauses &CompiledGrammar::GetClauses(optional_ptr<const string> sco
 }
 
 shared_ptr<CompiledGrammar> CompiledGrammar::Create(const vector<reference<GrammarExtension>> &grammar_extensions) {
-	auto grammar = ParsedGrammar::CreateDefault();
+	return Create(ParsedGrammar::CreateDefault(), grammar_extensions);
+}
+
+shared_ptr<CompiledGrammar> CompiledGrammar::Create(ParsedGrammar grammar,
+                                                    const vector<reference<GrammarExtension>> &grammar_extensions) {
 	vector<GrammarChange> grammar_changes;
 	vector<string> extension_names;
 	for (auto &extension : grammar_extensions) {

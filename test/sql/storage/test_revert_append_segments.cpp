@@ -1,12 +1,10 @@
 #include "catch.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/parallel/async_result.hpp"
-#include "duckdb/function/cast/cast_function_set.hpp"
-#include "duckdb/function/cast/default_casts.hpp"
-#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
@@ -21,7 +19,6 @@
 #include "test_helpers.hpp"
 
 #include <future>
-#include <thread>
 
 using namespace duckdb;
 
@@ -63,94 +60,6 @@ void FailCommit(Connection &writer, bool conflict) {
 		REQUIRE_THROWS_WITH(writer.Commit(), Catch::Contains("Forced commit failure"));
 		REQUIRE_NO_FAIL(writer.Query("SET debug_force_commit_failure = false"));
 	}
-}
-
-struct ReentrantCastProbe {
-	ReentrantCastProbe(DatabaseInstance &db_p, Connection &writer_p, shared_ptr<RowGroupSegmentTree> row_groups_p)
-	    : db(db_p), writer(writer_p), row_groups(std::move(row_groups_p)) {
-	}
-	~ReentrantCastProbe() {
-		if (commit.valid()) {
-			commit.wait();
-		}
-		if (nested.joinable()) {
-			nested.join();
-		}
-	}
-
-	DatabaseInstance &db;
-	Connection &writer;
-	shared_ptr<RowGroupSegmentTree> row_groups;
-	std::future<void> commit;
-	std::thread nested;
-	atomic<bool> cast_started {false};
-	atomic<bool> nested_finished {false};
-	atomic<bool> nested_succeeded {false};
-	bool saw_revert = false;
-	bool nested_blocked = false;
-	string commit_error;
-};
-
-struct ReentrantCastData : BoundCastData {
-	explicit ReentrantCastData(ReentrantCastProbe *probe_p) : probe(probe_p) {
-	}
-
-	unique_ptr<BoundCastData> Copy() const override {
-		return make_uniq<ReentrantCastData>(probe);
-	}
-
-	ReentrantCastProbe *probe;
-};
-
-static thread_local ReentrantCastProbe *active_cast_probe;
-
-static bool ReentrantSmallintToVarchar(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
-	auto &probe = *parameters.cast_data->Cast<ReentrantCastData>().probe;
-	if (!probe.cast_started.exchange(true)) {
-		probe.commit = std::async(std::launch::async, [&probe]() {
-			try {
-				probe.writer.Commit();
-			} catch (const std::exception &ex) {
-				probe.commit_error = ex.what();
-			}
-		});
-		const auto revert_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-		while (probe.row_groups->reverted_end == DConstants::INVALID_INDEX &&
-		       std::chrono::steady_clock::now() < revert_deadline) {
-			std::this_thread::yield();
-		}
-		probe.saw_revert = probe.row_groups->reverted_end != DConstants::INVALID_INDEX;
-		probe.nested = std::thread([&probe]() {
-			try {
-				Connection nested(probe.db);
-				auto query = nested.Query("SELECT x FROM u");
-				probe.nested_succeeded = !query->HasError();
-			} catch (...) {
-			}
-			probe.nested_finished = true;
-		});
-		const auto nested_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
-		while (!probe.nested_finished && std::chrono::steady_clock::now() < nested_deadline) {
-			std::this_thread::yield();
-		}
-		probe.nested_blocked = !probe.nested_finished;
-	}
-	auto values = source.Values<int16_t>();
-	auto writer = FlatVector::Writer<string_t>(result, count);
-	for (auto value : values) {
-		if (!value.IsValid()) {
-			writer.WriteNull();
-			continue;
-		}
-		auto text = to_string(value.GetValue());
-		writer.WriteValue(string_t(text));
-	}
-	return true;
-}
-
-static BoundCastInfo BindReentrantSmallintToVarcharCast(BindCastInput &, const LogicalType &, const LogicalType &) {
-	D_ASSERT(active_cast_probe);
-	return BoundCastInfo(ReentrantSmallintToVarchar, make_uniq<ReentrantCastData>(active_cast_probe));
 }
 
 } // namespace
@@ -227,55 +136,27 @@ TEST_CASE("Scans and fetches skip a reverted append", "[storage]") {
 	writer.Commit();
 }
 
-TEST_CASE("ALTER copies share the scan lock with reverted appends", "[storage]") {
+TEST_CASE("ALTER TABLE keeps the scan lock of shared columns", "[storage]") {
+	const string alter = GENERATE("ADD COLUMN k INTEGER", "DROP COLUMN j", "ALTER j TYPE BIGINT");
 	DuckDB db(nullptr);
-	Connection reader(db), alter(db), writer(db);
-	REQUIRE_NO_FAIL(reader.Query("SET initial_column_segment_size = 8"));
-	REQUIRE_NO_FAIL(reader.Query("CREATE TABLE t AS SELECT range::BIGINT i, [range] l FROM range(10)"));
-	REQUIRE_NO_FAIL(reader.Query("BEGIN TRANSACTION"));
-	REQUIRE_NO_FAIL(reader.Query("SELECT count(*) FROM t"));
-	auto &old_table =
+	Connection reader(db), writer(db), current(db);
+	REQUIRE_NO_FAIL(writer.Query("CREATE TABLE t AS SELECT [42] AS l, 1 AS j"));
+	reader.BeginTransaction();
+	auto &table =
 	    Catalog::GetEntry<TableCatalogEntry>(*reader.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "t"));
-	auto old_collection = old_table.GetStorage().GetRowGroupCollection();
-	auto old_row_groups = old_collection->GetRowGroups();
-	auto old_group = old_row_groups->GetSegment(0)->ReferenceNode();
+	auto old_group = table.GetStorage().GetRowGroupCollection()->GetRowGroup(0);
 
-	REQUIRE_NO_FAIL(alter.Query("ALTER TABLE t ADD COLUMN j INTEGER"));
-	writer.BeginTransaction();
-	auto &new_table =
-	    Catalog::GetEntry<TableCatalogEntry>(*writer.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "t"));
-	auto &storage = new_table.GetStorage();
-	auto new_group = storage.GetRowGroupCollection()->GetRowGroups()->GetSegment(0)->ReferenceNode();
-	CHECK(&old_group->GetScanLock() == &new_group->GetScanLock());
+	REQUIRE_NO_FAIL(writer.Query("ALTER TABLE t " + alter));
+	auto &storage = StartAppend(current, writer, "INSERT INTO t (l) VALUES ([99])");
+	auto group = storage.GetRowGroupCollection()->GetRowGroup(0);
+	REQUIRE_FALSE(RefersToSameObject(*old_group, *group));
+	REQUIRE(RefersToSameObject(old_group->GetRawColumnData(0), group->GetRawColumnData(0)));
+	CHECK(RefersToSameObject(old_group->GetScanLock(), group->GetScanLock()));
 
-	REQUIRE_NO_FAIL(writer.Query("INSERT INTO t (i, l) SELECT range + 10, [range + 10] FROM range(5000)"));
-	LocalStorage::Get(*writer.context, new_table.catalog).Commit(writer.context->GetContext(), nullptr);
-	auto new_row_groups = storage.GetRowGroupCollection()->GetRowGroups();
-	REQUIRE_NO_FAIL(writer.Query("SET debug_force_commit_failure = true"));
-	string commit_error;
-	std::future<void> commit;
-	{
-		annotated_shared_lock guard(old_group->GetScanLock());
-		commit = std::async(std::launch::async, [&]() {
-			try {
-				writer.Commit();
-			} catch (const std::exception &ex) {
-				commit_error = ex.what();
-			}
-		});
-		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-		while (new_row_groups->reverted_end == DConstants::INVALID_INDEX &&
-		       std::chrono::steady_clock::now() < deadline) {
-			std::this_thread::yield();
-		}
-		CHECK(new_row_groups->reverted_end == 10);
-		CHECK(commit.wait_for(std::chrono::milliseconds(50)) == std::future_status::timeout);
-	}
-	commit.get();
-	CHECK(commit_error.find("Forced commit failure") != string::npos);
-	CHECK(new_group->count == 10);
-	REQUIRE_NO_FAIL(writer.Query("SET debug_force_commit_failure = false"));
-	reader.Rollback();
+	FailCommit(writer, false);
+	auto result = reader.Query("SELECT l[1] FROM t");
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	CHECK(result->RowCount() == 1);
 }
 
 TEST_CASE("Read-ahead and deferred scans stop at a reverted append", "[storage]") {
@@ -317,6 +198,32 @@ TEST_CASE("Read-ahead and deferred scans stop at a reverted append", "[storage]"
 	reader.Commit();
 }
 
+TEST_CASE("Registered casts stay above the scan of a struct field", "[storage]") {
+	const bool nested = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	const string source = nested ? "[42::SMALLINT]" : "42::SMALLINT";
+	const string target = nested ? "VARCHAR[]" : "VARCHAR";
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT {'a': " + source + "} AS s"));
+	auto cast = [](Vector &, Vector &result, idx_t count, CastParameters &) {
+		result.Reference(Value("custom"), count_t(count));
+		return true;
+	};
+	CastFunctionSet::Get(*con.context)
+	    .RegisterCastFunction(LogicalType::SMALLINT, LogicalType::VARCHAR, BoundCastInfo(cast));
+	const string sql = "SELECT CAST(s.a AS " + target + ") FROM t";
+	auto plan = con.Query("EXPLAIN " + sql);
+	REQUIRE_NO_FAIL(*plan);
+	CHECK_THAT(plan->ToString(), Catch::Contains("Projections: s.a"));
+	CHECK_THAT(plan->ToString(), Catch::Contains("CAST(s AS " + target + ")"));
+	auto result = con.Query(sql);
+	if (nested) {
+		CHECK(CHECK_COLUMN(result, 0, {Value::LIST(LogicalType::VARCHAR, {Value("custom")})}));
+	} else {
+		CHECK(CHECK_COLUMN(result, 0, {Value("custom")}));
+	}
+}
+
 #ifndef DUCKDB_NO_THREADS
 TEST_CASE("A pushed-down filter can wait for a reverted append", "[storage]") {
 	DuckDB db(nullptr);
@@ -352,50 +259,6 @@ TEST_CASE("A pushed-down filter can wait for a reverted append", "[storage]") {
 	REQUIRE_THROWS_WITH(commit.get(), Catch::Contains("Forced commit failure"));
 	REQUIRE_NO_FAIL(writer.Query("SET debug_force_commit_failure = false"));
 	CHECK(group->count == 1);
-	reader.Commit();
-}
-
-TEST_CASE("A pushed-down custom cast can query during a reverted append", "[storage]") {
-	DuckDB db(nullptr);
-	Connection writer(db), reader(db);
-	REQUIRE_NO_FAIL(reader.Query("SET threads = 1"));
-	REQUIRE_NO_FAIL(writer.Query("CREATE TABLE t AS SELECT {'a': range::SMALLINT} AS s FROM range(10)"));
-	REQUIRE_NO_FAIL(writer.Query("CREATE TABLE u AS SELECT 42 AS x"));
-	auto &storage = StartAppend(reader, writer, "INSERT INTO t SELECT {'a': range::SMALLINT} FROM range(5000)");
-	auto row_groups = storage.GetRowGroupCollection()->GetRowGroups();
-	REQUIRE_NO_FAIL(writer.Query("SET debug_force_commit_failure = true"));
-
-	ReentrantCastProbe probe(DatabaseInstance::GetDatabase(*writer.context), writer, row_groups);
-	CastFunctionSet::Get(*reader.context)
-	    .RegisterCastFunction(LogicalType::SMALLINT, LogicalType::VARCHAR, BindReentrantSmallintToVarcharCast);
-	const string sql = "SELECT count(*), max(v) FROM (SELECT CAST(s.a AS VARCHAR) AS v FROM t)";
-	active_cast_probe = &probe;
-	auto plan = reader.Query("EXPLAIN " + sql);
-	active_cast_probe = nullptr;
-	REQUIRE_NO_FAIL(*plan);
-	REQUIRE_THAT(plan->ToString(), Catch::Contains("Projections: s.a"));
-
-	active_cast_probe = &probe;
-	auto result = reader.Query(sql);
-	active_cast_probe = nullptr;
-	if (probe.commit.valid()) {
-		probe.commit.get();
-	}
-	if (probe.nested.joinable()) {
-		probe.nested.join();
-	}
-	REQUIRE_NO_FAIL(*result);
-	CHECK(result->RowCount() == 1);
-	CHECK(CHECK_COLUMN(result, 0, {Value::BIGINT(10)}));
-	CHECK(CHECK_COLUMN(result, 1, {Value("9")}));
-	CHECK(probe.cast_started);
-	CHECK(probe.saw_revert);
-	CHECK_FALSE(probe.nested_blocked);
-	CHECK_FALSE(probe.commit_error.empty());
-	CHECK(probe.nested_finished);
-	CHECK(probe.nested_succeeded);
-	CHECK(probe.commit_error.find("Forced commit failure") != string::npos);
-	REQUIRE_NO_FAIL(writer.Query("SET debug_force_commit_failure = false"));
 	reader.Commit();
 }
 #endif

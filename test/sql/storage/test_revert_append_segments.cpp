@@ -176,6 +176,40 @@ TEST_CASE("A reader that starts after an append keeps reverted segments alive", 
 	CHECK(segment.expired());
 }
 
+TEST_CASE("A filtered scan resumes after a reverted append regrows an empty LIST", "[storage]") {
+	DuckDB db(nullptr);
+	Connection writer(db), reader(db);
+	bool reverted = false;
+	auto wait_for_revert = [&](DataChunk &args, ExpressionState &, Vector &result) {
+		if (!reverted) {
+			reverted = true;
+			FailCommit(writer, true);
+			REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES (false, [9])"));
+		}
+		result.Reference(args.data[0]);
+	};
+	CreateScalarFunctionInfo info(
+	    ScalarFunction("wait_for_revert", {LogicalType::BOOLEAN}, LogicalType::BOOLEAN, wait_for_revert));
+	reader.context->RegisterFunction(info);
+	REQUIRE_NO_FAIL(writer.Query("CREATE TABLE t AS SELECT true AS b, []::BIGINT[] AS l"));
+	REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES (false, [])"));
+	auto &storage = StartAppend(reader, writer, "INSERT INTO t VALUES (false, [1, 2])");
+	auto group = storage.GetRowGroupCollection()->GetRowGroup(0);
+	REQUIRE(group->count == 3);
+
+	const string sql = "SELECT l FROM t WHERE wait_for_revert(b)";
+	auto plan = reader.Query("EXPLAIN " + sql);
+	REQUIRE_NO_FAIL(*plan);
+	REQUIRE_THAT(plan->ToString(), Catch::Contains("Filters: wait_for_revert(b)"));
+	auto result = reader.Query(sql);
+	REQUIRE_NO_FAIL(*result);
+	CHECK(reverted);
+	REQUIRE(group->count == 3);
+	REQUIRE(result->RowCount() == 1);
+	CHECK_COLUMN(result, 0, {Value::LIST(LogicalType::BIGINT, {})});
+	reader.Commit();
+}
+
 TEST_CASE("ALTER TABLE keeps the scan lock of shared columns", "[storage]") {
 	const string alter = GENERATE("ADD COLUMN k INTEGER", "DROP COLUMN j", "ALTER j TYPE BIGINT");
 	DuckDB db(nullptr);

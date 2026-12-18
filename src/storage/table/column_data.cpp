@@ -145,6 +145,7 @@ idx_t ColumnData::GetMaxEntry() {
 void ColumnData::InitializeScan(ColumnScanState &state) {
 	state.current = data.GetRootSegment();
 	state.segment_tree = &data;
+	state.segment_tree_generation = data.GetGeneration();
 	state.offset_in_column = state.current ? state.current->GetRowStart() : 0;
 	state.internal_index = state.offset_in_column;
 	state.initialized = false;
@@ -158,6 +159,7 @@ void ColumnData::InitializeScanWithOffset(ColumnScanState &state, idx_t row_idx)
 	}
 	state.current = data.GetSegment(row_idx);
 	state.segment_tree = &data;
+	state.segment_tree_generation = data.GetGeneration();
 	state.offset_in_column = row_idx;
 	state.internal_index = state.current->GetRowStart();
 	state.initialized = false;
@@ -202,7 +204,18 @@ void ColumnData::InitializePrefetch(PrefetchState &prefetch_state, ColumnScanSta
 }
 
 void ColumnData::BeginScanVectorInternal(ColumnScanState &state) {
-	D_ASSERT(state.current);
+	if (!state.current || state.segment_tree_generation != data.GetGeneration()) {
+		state.current = data.GetSegment(state.offset_in_column);
+		if (!state.current) {
+			throw InternalException("Column scan position is outside the segment tree");
+		}
+		state.segment_tree_generation = data.GetGeneration();
+		state.initialized = false;
+		state.segment_checked = false;
+		state.scan_state.reset();
+		state.previous_states.clear();
+		state.internal_index = state.current->GetRowStart();
+	}
 
 	state.previous_states.clear();
 	if (!state.initialized) {

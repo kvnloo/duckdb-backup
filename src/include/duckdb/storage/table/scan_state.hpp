@@ -112,6 +112,8 @@ struct ColumnScanState {
 	optional_ptr<SegmentNode<ColumnSegment>> current;
 	//! Column segment tree
 	ColumnSegmentTree *segment_tree = nullptr;
+	//! Segment tree generation when current was initialized
+	idx_t segment_tree_generation = 0;
 	//! The current row offset in the column
 	idx_t offset_in_column = 0;
 	//! The internal row index (i.e. the position of the SegmentScanState)

@@ -117,6 +117,9 @@ public:
 	SegmentLock Lock() const {
 		return SegmentLock(node_lock);
 	}
+	idx_t GetGeneration() const {
+		return generation.load();
+	}
 
 	bool IsEmpty(SegmentLock &l) const {
 		return GetRootSegment(l) == nullptr;
@@ -252,6 +255,7 @@ public:
 			return;
 		}
 		nodes.erase(nodes.begin() + UnsafeNumericCast<int64_t>(segment_start), nodes.end());
+		generation.fetch_add(1);
 	}
 
 	//! Get the segment index of the column segment for the given row
@@ -361,6 +365,7 @@ private:
 	mutable vector<unique_ptr<SegmentNode<T>>> nodes;
 	//! Lock to access or modify the nodes
 	mutable mutex node_lock;
+	atomic<idx_t> generation {0};
 	//! Base row id (row id of the first segment)
 	idx_t base_row_id;
 

@@ -84,7 +84,7 @@ EXECUTE capped([1, 2, 3, 4, 5])
 query II
 EXPLAIN (FORMAT JSON) EXECUTE capped([1, 2, 3, 4, 5])
 ----
-physical_plan	<REGEX>:.*"Function":\s*"UNNEST",\s*"Estimated Cardinality":\s*"5".*
+physical_plan	<REGEX>:.*"Function":\s*"UNNEST",(?:\s*"Row Limit":\s*"3",)?\s*"Estimated Cardinality":\s*"5".*
 
 # The rebound plan must keep the LIMIT for five input rows.
 query II

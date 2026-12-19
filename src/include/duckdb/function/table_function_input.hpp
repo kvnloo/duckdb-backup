@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/function/table_function_decl.hpp"
 #include "duckdb/execution/physical_operator_states.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
@@ -118,6 +119,9 @@ struct TableFunctionInitInput {
 	//! Runtime pipeline requirements, supplied only when initializing the source's local state.
 	PipelineExecutionOrder execution_order = PipelineExecutionOrder::ORDERED;
 	idx_t max_threads = 1;
+	//! (Optional) A hint that the plan needs at most this many rows from the scan. The function may use it to stop
+	//! early once it has emitted this many rows; ignoring it stays correct, a limit operator enforces the limit.
+	optional_idx row_limit;
 
 	bool CanRemoveFilterColumns() const {
 		if (projection_ids.empty()) {

@@ -3054,7 +3054,15 @@ ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &cont
 					}
 				}
 
-				if ((!filters || filters_look_unselective) &&
+				// a row limit that ends inside this row group makes the whole-group span fetch bytes past the limit
+				bool limit_truncates_group = false;
+				if (state.row_limit.IsValid() && !filters && !deletion_filter) {
+					const auto group_start = MinValue<idx_t>(state.group_offset, state.row_limit.GetIndex());
+					limit_truncates_group =
+					    state.row_limit.GetIndex() - group_start < NumericCast<idx_t>(group.num_rows);
+				}
+
+				if ((!filters || filters_look_unselective) && !limit_truncates_group &&
 				    scan_percentage > ParquetReaderPrefetchConfig::WHOLE_GROUP_PREFETCH_MINIMUM_SCAN &&
 				    !state.page_index_active) {
 					strategy = WholeGroupPrefetch(state, trans, group, total_row_group_span, log_prefetch);

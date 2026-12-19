@@ -288,6 +288,9 @@ public:
 	//! (optional) pointer to the PhysicalOperator for logging
 	optional_ptr<const PhysicalOperator> op;
 
+	//! A hint that the plan needs at most this many rows of the file (see TableFunctionInitInput::row_limit)
+	optional_idx row_limit;
+
 	//! Per-thread counters for row groups whose data was read / skipped, incremented as row groups are processed.
 	//! Read in ParquetScanGetMetrics and surfaced as the standard row_groups_scanned / total_row_groups_to_scan
 	//! profiling metrics (the profiler sums them across threads).

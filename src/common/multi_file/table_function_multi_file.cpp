@@ -26,6 +26,8 @@ public:
 	//! The operator and file list of the scan
 	optional_ptr<const PhysicalOperator> op;
 	const MultiFileList &file_list;
+	//! A hint that the plan needs at most this many rows (see TableFunctionInitInput::row_limit)
+	optional_idx row_limit;
 	//! What the wrapped function has reported for the files of this scan - collected whenever a file may have
 	//! counted more, so that a reader can be released without losing what it counted.
 	//! "scanned" is handed over and cleared on every report - the profiler sums what each thread reports, so a
@@ -270,6 +272,7 @@ TableFunctionInitInput TableFunctionFileReader::GetInitInput(TableFunctionFileIn
 	vector<idx_t> projection_ids;
 	TableFunctionInitInput input(bind_data.get(), column_indexes, projection_ids, filters.get());
 	input.op = scan_op;
+	input.row_limit = scan_row_limit;
 	if (!virtual_columns.empty()) {
 		file_input.virtual_columns = virtual_columns;
 	}
@@ -305,6 +308,7 @@ void TableFunctionFileReader::SetScanState(GlobalTableFunctionState &gstate) {
 	auto &scan_state = gstate.Cast<TableFunctionMultiFileGlobalState>();
 	scan_op = scan_state.op;
 	scan_file_list = scan_state.file_list;
+	scan_row_limit = scan_state.row_limit;
 }
 
 void TableFunctionFileReader::InitializeFunctionState(ClientContext &context) {
@@ -676,6 +680,7 @@ TableFunctionMultiFileWrapper::InitializeGlobalState(ClientContext &, MultiFileB
                                                      MultiFileGlobalState &global_state) {
 	auto result = make_uniq<TableFunctionMultiFileGlobalState>(global_state.file_list);
 	result->op = global_state.op;
+	result->row_limit = global_state.row_limit;
 	return std::move(result);
 }
 

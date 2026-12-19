@@ -630,7 +630,9 @@ shared_ptr<BaseUnionData> ParquetReader::GetUnionData(idx_t file_idx) {
 
 unique_ptr<GlobalTableFunctionState> ParquetMultiFileInfo::InitializeGlobalState(ClientContext &, MultiFileBindData &,
                                                                                  MultiFileGlobalState &global_state) {
-	return make_uniq<ParquetReadGlobalState>(global_state.op);
+	auto result = make_uniq<ParquetReadGlobalState>(global_state.op);
+	result->row_limit = global_state.row_limit;
+	return std::move(result);
 }
 
 unique_ptr<LocalTableFunctionState> ParquetMultiFileInfo::InitializeLocalState(ClientContext &,
@@ -646,12 +648,18 @@ bool ParquetReader::TryInitializeScan(ClientContext &context, GlobalTableFunctio
 		// scanned all row groups in this file
 		return false;
 	}
+	if (gstate.row_limit.IsValid() && !filters && !deletion_filter &&
+	    gstate.row_group_start >= gstate.row_limit.GetIndex()) {
+		// without filters every row is emitted, so the claimed row groups already cover the row limit
+		return false;
+	}
 	// Claims are serialized. Keep the plan with the job before another worker can advance to the next file.
 	if (gstate.row_group_index == 0) {
 		gstate.filter_plan = BindFilterPlan();
 	}
 	lstate.scan_state.SetFilterPlan(gstate.filter_plan);
 	lstate.group_index = gstate.row_group_index;
+	gstate.row_group_start += NumericCast<idx_t>(GetFileMetadata()->row_groups[gstate.row_group_index].num_rows);
 	gstate.row_group_index++;
 	return true;
 }
@@ -661,6 +669,7 @@ void ParquetReader::PrepareScan(ClientContext &context, GlobalTableFunctionState
 	auto &gstate = gstate_p.Cast<ParquetReadGlobalState>();
 	auto &lstate = lstate_p.Cast<ParquetReadLocalState>();
 	lstate.scan_state.op = gstate.op;
+	lstate.scan_state.row_limit = gstate.row_limit;
 	InitializeRowGroup(context, lstate.scan_state, lstate.group_index);
 }
 
@@ -682,6 +691,7 @@ AsyncResult ParquetReader::ScheduleIO(ClientContext &context, GlobalTableFunctio
 void ParquetReader::FinishFile(ClientContext &context, GlobalTableFunctionState &gstate_p) {
 	auto &gstate = gstate_p.Cast<ParquetReadGlobalState>();
 	gstate.row_group_index = 0;
+	gstate.row_group_start = 0;
 }
 
 optional_idx ParquetReader::GetScanAffinity(LocalTableFunctionState &lstate) {

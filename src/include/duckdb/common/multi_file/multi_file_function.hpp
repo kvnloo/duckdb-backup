@@ -361,6 +361,11 @@ public:
 
 		// Push the file in the reader data, to be opened later
 		global_state.readers.push_back(make_uniq<MultiFileReaderData>(scanned_file));
+		if (global_state.UseFileRowStop()) {
+			// a list that knows row counts lets the scan stop before the file is ever opened
+			global_state.readers.back()->known_row_count =
+			    global_state.file_list.GetFileRowCount(global_state.readers.size() - 1);
+		}
 
 		return true;
 	}
@@ -439,9 +444,11 @@ public:
 				// release the reader so its file handle is closed; skipped files are
 				// never scanned, so nothing else needs the reader
 				current_reader_data.reader = nullptr;
+				global_state.CaptureFileRowCount(current_reader_data, current_file_index);
 				return false;
 			}
 			current_reader_data.file_state = MultiFileFileState::OPEN;
+			global_state.CaptureFileRowCount(current_reader_data, current_file_index);
 			return true;
 		} catch (...) {
 			parallel_lock.lock();
@@ -510,6 +517,9 @@ public:
 		idx_t files_ahead = 0;
 		bool progress_guaranteed = false;
 		while (!progress_guaranteed || read_ahead.CanScheduleOpen(files_ahead)) {
+			if (gstate.PastOpenHorizon(file_index)) {
+				return;
+			}
 			const bool has_file_to_read = file_index < gstate.readers.size();
 			if (!has_file_to_read && !TryGetNextFile(gstate, parallel_lock)) {
 				return;
@@ -568,6 +578,9 @@ public:
 		idx_t file_index = global_state.file_index;
 		idx_t i = 0;
 		while (i < file_lookahead_limit) {
+			if (global_state.PastOpenHorizon(file_index)) {
+				return false;
+			}
 			// Try to get new files to open in this loop too otherwise we will only ever open 1 file ahead
 			const bool has_file_to_read = file_index < global_state.readers.size();
 			if (!has_file_to_read && !TryGetNextFile(global_state, parallel_lock)) {
@@ -750,6 +763,12 @@ public:
 				if (gstate.read_ahead) {
 					gstate.read_ahead->ThrowIfError();
 				}
+				return MultiFileClaimResult::EXHAUSTED;
+			}
+
+			//! The files before the current one already cover the row-limit hint - end the scan
+			if (gstate.FileIsUnneeded(gstate.file_index)) {
+				bind_data.interface->FinishReading(context, *gstate.global_state, *job.scan_state);
 				return MultiFileClaimResult::EXHAUSTED;
 			}
 
@@ -938,6 +957,9 @@ public:
 			OpenFileInfo file_name;
 			idx_t file_idx = result->file_list_scan.current_file_idx;
 			file_list.Scan(result->file_list_scan, file_name);
+			if (result->UseFileRowStop()) {
+				reader_data->known_row_count = file_list.GetFileRowCount(file_idx);
+			}
 			if (reader_data->union_data) {
 				if (file_name.path != reader_data->union_data->GetFileName()) {
 					InternalException::Throw("Mismatch in filename order and union reader order in multi file scan");
@@ -956,6 +978,7 @@ public:
 					reader_data->file_state = MultiFileFileState::SKIPPED;
 					reader_data->reader = nullptr;
 				}
+				result->CaptureFileRowCount(*reader_data, file_idx);
 			}
 		}
 

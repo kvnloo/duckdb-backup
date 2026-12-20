@@ -231,6 +231,10 @@ unique_ptr<NodeStatistics> MultiFileList::GetCardinality(ClientContext &context)
 	return nullptr;
 }
 
+optional_idx MultiFileList::GetFileRowCount(idx_t file_index) const {
+	return optional_idx();
+}
+
 OpenFileInfo MultiFileList::GetFirstFile() const {
 	return GetFile(0);
 }

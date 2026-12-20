@@ -125,6 +125,11 @@ public:
 	virtual vector<OpenFileInfo> GetDisplayFileList(optional_idx max_files = optional_idx()) const;
 
 	virtual unique_ptr<NodeStatistics> GetCardinality(ClientContext &context) const;
+	//! The exact number of rows a scan of the file at this index emits (net of any deleted rows), when the list
+	//! knows it from its own metadata. Unknown by default - the row count is then read from the file's own
+	//! metadata once the file is opened. Lets a scan with a row-limit hint stop opening files once the reported
+	//! counts cover the limit, before any file is opened.
+	virtual optional_idx GetFileRowCount(idx_t file_index) const;
 	virtual unique_ptr<MultiFileList> Copy() const;
 
 protected:

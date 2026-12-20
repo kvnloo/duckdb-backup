@@ -74,3 +74,194 @@ SELECT count(*) FROM (SELECT i FROM read_parquet('{TEST_DIR}/limit_scan*.parquet
 WHERE l.i BETWEEN 0 AND 39999
 ----
 10
+
+# ---- the file level: a limit covered by the first files stops the scan from opening further files ----
+
+# 100 files of 2000 rows each, 4 row groups per file
+loop i 0 100
+
+statement ok
+COPY (SELECT r + {i} * 2000 AS i, (r + {i} * 2000) % 2 AS j FROM range(2000) t(r))
+TO '{TEST_DIR}/limit_many_{i}.parquet' (ROW_GROUP_SIZE 500);
+
+endloop
+
+# a full scan opens every file
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM read_parquet('{TEST_DIR}/limit_many_*.parquet')
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 100[^0-9].*
+
+# LIMIT 10 is covered by the first file: one file opened, one row group claimed
+query II
+EXPLAIN ANALYZE SELECT i FROM read_parquet('{TEST_DIR}/limit_many_*.parquet') LIMIT 10
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+query II
+EXPLAIN ANALYZE SELECT i FROM read_parquet('{TEST_DIR}/limit_many_*.parquet') LIMIT 10
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 1.*
+
+# a limit spanning two files opens exactly two
+query II
+EXPLAIN ANALYZE SELECT i FROM read_parquet('{TEST_DIR}/limit_many_*.parquet') LIMIT 2500
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
+
+# the rows come from the front of the file list
+query I
+SELECT i FROM read_parquet('{TEST_DIR}/limit_many_*.parquet') LIMIT 5
+----
+0
+1
+2
+3
+4
+
+# an offset crossing the first file boundary
+query I nosort many_offset
+SELECT i FROM read_parquet('{TEST_DIR}/limit_many_*.parquet') LIMIT 10 OFFSET 1995
+----
+
+# with a filter the file-level stop is off: the limit is satisfied from the last file of the glob
+query I
+SELECT count(*) FROM (SELECT i FROM read_parquet('{TEST_DIR}/limit_many_*.parquet') WHERE i >= 198000 LIMIT 10)
+----
+10
+
+query I
+SELECT count(*) FROM (SELECT i FROM read_parquet('{TEST_DIR}/limit_many_*.parquet') LIMIT 0)
+----
+0
+
+# the same rows with the rule off
+statement ok
+SET disabled_optimizers = 'limit_pushdown_scan';
+
+query I nosort many_offset
+SELECT i FROM read_parquet('{TEST_DIR}/limit_many_*.parquet') LIMIT 10 OFFSET 1995
+----
+
+statement ok
+SET disabled_optimizers = '';
+
+# without insertion order a prefix of the file list still covers the limit
+statement ok
+SET preserve_insertion_order=false;
+
+query II
+EXPLAIN ANALYZE SELECT i FROM read_parquet('{TEST_DIR}/limit_many_*.parquet') LIMIT 10
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+query I
+SELECT count(*) FROM (SELECT i FROM read_parquet('{TEST_DIR}/limit_many_*.parquet') LIMIT 10) l
+WHERE l.i BETWEEN 0 AND 199999
+----
+10
+
+statement ok
+SET preserve_insertion_order=true;
+
+# ---- empty leading files: the scan keeps opening files until the limit is covered ----
+
+loop i 0 3
+
+statement ok
+COPY (SELECT r AS i FROM range(0) t(r)) TO '{TEST_DIR}/limit_prefix_{i}.parquet';
+
+endloop
+
+statement ok
+COPY (SELECT r + 100 AS i FROM range(2000) t(r)) TO '{TEST_DIR}/limit_prefix_3.parquet';
+
+statement ok
+COPY (SELECT r + 2100 AS i FROM range(2000) t(r)) TO '{TEST_DIR}/limit_prefix_4.parquet';
+
+# three empty files and the first non-empty file are opened, the last file is not
+query II
+EXPLAIN ANALYZE SELECT i FROM read_parquet('{TEST_DIR}/limit_prefix_*.parquet') LIMIT 10
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 4[^0-9].*
+
+query I
+SELECT i FROM read_parquet('{TEST_DIR}/limit_prefix_*.parquet') LIMIT 3
+----
+100
+101
+102
+
+query I
+SELECT count(*) FROM (SELECT i FROM read_parquet('{TEST_DIR}/limit_prefix_*.parquet') LIMIT 3000) l
+WHERE l.i BETWEEN 100 AND 4099
+----
+3000
+
+# ---- a footer whose num_rows disagrees with its row groups must not cut the limit short ----
+
+# the fixture holds 10 rows (i = 0..9) in one row group, but its footer-level num_rows was patched to claim 63;
+# the file reads cleanly - only the row groups' own counts describe what a scan emits
+query II
+SELECT num_rows, (SELECT count(*) FROM 'data/parquet-testing/broken/footer_num_rows_mismatch.parquet')
+FROM parquet_file_metadata('data/parquet-testing/broken/footer_num_rows_mismatch.parquet')
+----
+63	10
+
+statement ok
+COPY (SELECT r + 10 AS i FROM range(100) t(r)) TO '{TEST_DIR}/limit_mismatch_tail.parquet';
+
+# the overstated footer must not make the first file "cover" the limit: 10 real rows + 40 from the next file
+query III
+SELECT count(*), min(i), max(i) FROM (
+    SELECT i FROM read_parquet([
+        'data/parquet-testing/broken/footer_num_rows_mismatch.parquet',
+        '{TEST_DIR}/limit_mismatch_tail.parquet']) LIMIT 50)
+----
+50	0	49
+
+query II
+EXPLAIN ANALYZE SELECT i FROM read_parquet([
+    'data/parquet-testing/broken/footer_num_rows_mismatch.parquet',
+    '{TEST_DIR}/limit_mismatch_tail.parquet']) LIMIT 50
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
+
+statement ok
+SET disabled_optimizers = 'limit_pushdown_scan';
+
+query III
+SELECT count(*), min(i), max(i) FROM (
+    SELECT i FROM read_parquet([
+        'data/parquet-testing/broken/footer_num_rows_mismatch.parquet',
+        '{TEST_DIR}/limit_mismatch_tail.parquet']) LIMIT 50)
+----
+50	0	49
+
+statement ok
+SET disabled_optimizers = '';
+
+# ---- a file with a deletion filter contributes no known rows - the scan opens the next file ----
+
+# the first file keeps 1000 of its 2000 rows, so LIMIT 1500 must read 500 rows from the second file
+query III
+SELECT count(*), min(i), max(i) FROM (
+    SELECT i FROM read_parquet([
+        {'filename': '{TEST_DIR}/limit_many_0.parquet', 'filter_query': 'SELECT 0::BIGINT, 1000::BIGINT, NULL::BIT'},
+        {'filename': '{TEST_DIR}/limit_many_1.parquet', 'filter_query': 'SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT'}]) LIMIT 1500)
+----
+1500	0	2499
+
+statement ok
+SET disabled_optimizers = 'limit_pushdown_scan';
+
+query III
+SELECT count(*), min(i), max(i) FROM (
+    SELECT i FROM read_parquet([
+        {'filename': '{TEST_DIR}/limit_many_0.parquet', 'filter_query': 'SELECT 0::BIGINT, 1000::BIGINT, NULL::BIT'},
+        {'filename': '{TEST_DIR}/limit_many_1.parquet', 'filter_query': 'SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT'}]) LIMIT 1500)
+----
+1500	0	2499
+
+statement ok
+SET disabled_optimizers = '';

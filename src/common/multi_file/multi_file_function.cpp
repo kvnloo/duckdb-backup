@@ -27,22 +27,14 @@ bool MultiFileGlobalState::UseFileRowStop() const {
 	return row_limit.IsValid() && !filters && !row_counting_broken;
 }
 
-void MultiFileGlobalState::CaptureFileRowCount(MultiFileReaderData &reader_data, idx_t file_idx) {
+void MultiFileGlobalState::CaptureFileRowCount(MultiFileReaderData &reader_data) {
 	if (!UseFileRowStop()) {
 		return;
 	}
 	if (!reader_data.reader || reader_data.reader->deletion_filter) {
-		// a skipped file emits no rows and a deletion filter drops an unknown number of them - count none, so the
-		// accumulated count stays a lower bound of the emitted rows, even over a count the file list provided
-		if (reader_data.known_row_count.IsValid() && file_idx < counted_file_index) {
-			// a list-provided count was accumulated before the file was opened - take it back out
-			counted_file_rows -= reader_data.known_row_count.GetIndex();
-		}
+		// a skipped file emits no rows and a deletion filter drops an unknown number of them. Count none, so
+		// the accumulated count stays a lower bound of the emitted rows.
 		reader_data.known_row_count = 0;
-		return;
-	}
-	if (reader_data.known_row_count.IsValid()) {
-		// the file list already reported the count
 		return;
 	}
 	reader_data.known_row_count = reader_data.reader->TryGetFileRowCount();
@@ -61,7 +53,7 @@ void MultiFileGlobalState::UpdateCountedFileRows() {
 				// the count may still arrive when the file is opened
 				break;
 			}
-			// the file is open and its reader cannot report a row count - the file-level stop is off for this scan
+			// the file is open and its reader cannot report a row count. The file-level stop is off for this scan.
 			row_counting_broken = true;
 			return;
 		}
@@ -94,15 +86,15 @@ optional_idx MultiFileGlobalState::FileOpenHorizon() {
 	}
 	const auto limit = row_limit.GetIndex();
 	if (counted_file_rows >= limit) {
-		// proven - no file at or past the counted prefix is needed
+		// proven: no file at or past the counted prefix is needed
 		return counted_file_index;
 	}
 	if (counted_file_rows == 0) {
-		// nothing to extrapolate from yet - probe one file ahead
+		// nothing to extrapolate from yet, probe one file ahead
 		return counted_file_index + 1;
 	}
-	// estimate how many more files cover the limit, from the average row count of the counted files;
-	// an estimate only gates opening ahead - the files it leaves out are still opened once they are counted in
+	// estimate how many more files cover the limit, from the average row count of the counted files.
+	// The estimate only gates opening ahead: the files it leaves out are still opened once they are counted in.
 	const idx_t gap = limit - counted_file_rows;
 	if (gap >= (NumericLimits<idx_t>::Maximum() - counted_file_rows) / counted_file_index) {
 		return optional_idx();

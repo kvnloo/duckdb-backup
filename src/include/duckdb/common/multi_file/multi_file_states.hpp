@@ -165,8 +165,8 @@ struct MultiFileReaderData {
 
 	//! (only set when file_state is UNOPENED) the file to be opened
 	OpenFileInfo file_to_be_opened;
-	//! The rows the file is known to emit (a lower bound when rows can be deleted), from the file list's
-	//! metadata or the opened reader - lets the scan stop at the file level once a row-limit hint is covered
+	//! The rows the file is known to emit (zero when rows can be deleted), read from the opened reader's
+	//! metadata. Lets the scan stop at the file level once a row-limit hint is covered.
 	optional_idx known_row_count;
 };
 
@@ -232,7 +232,7 @@ struct MultiFileGlobalState : public GlobalTableFunctionState {
 	//! Whether the row-limit hint can stop the scan at the file level (no filter below the limit drops rows)
 	bool UseFileRowStop() const;
 	//! Record the rows an opened (or skipped) file is known to emit [requires the lock]
-	void CaptureFileRowCount(MultiFileReaderData &reader_data, idx_t file_idx);
+	void CaptureFileRowCount(MultiFileReaderData &reader_data);
 	//! Whether the files before this index are already known to cover the row limit [requires the lock]
 	bool FileIsUnneeded(idx_t file_idx);
 	//! Whether the file at this index is past the point where opening ahead can be needed [requires the lock]
@@ -248,7 +248,7 @@ private:
 	idx_t counted_file_rows = 0;
 	//! The first file whose row count has not been accumulated yet
 	idx_t counted_file_index = 0;
-	//! Set when an opened file cannot report a row count - turns the file-level stop off
+	//! Set when an opened file cannot report a row count, which turns the file-level stop off
 	bool row_counting_broken = false;
 };
 

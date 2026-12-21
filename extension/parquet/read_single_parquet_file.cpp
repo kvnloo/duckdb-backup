@@ -606,7 +606,7 @@ TableFunctionMultiFileSettings ParquetScanFunction::GetMultiFileSettings() {
 	settings.reuses_local_state = true;
 	settings.reports_bytes_scanned = true;
 	settings.supports_deletion_filter = true;
-	// the cardinality is the row groups' total - exact, so a row-limit hint can stop at the file level
+	// the cardinality is the row groups' total. That is exact, so a row-limit hint can stop at the file level.
 	settings.cardinality_is_exact = true;
 	return settings;
 }

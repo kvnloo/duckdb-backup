@@ -222,8 +222,8 @@ struct TableFunctionMultiFileSettings {
 	//! Whether the function only produces the rows that TableFunctionFileInitInput::deletion_filter selects
 	bool supports_deletion_filter = false;
 	//! Whether the cardinality the function reports for a file is the exact number of rows a full scan of it
-	//! emits, from the file's own metadata, rather than an estimate - lets a scan with a row-limit hint stop
-	//! opening files once the row counts of the files before them cover the limit
+	//! emits, from the file's own metadata, rather than an estimate. Lets a scan with a row-limit hint stop
+	//! opening files once the row counts of the files before them cover the limit.
 	bool cardinality_is_exact = false;
 };
 

@@ -119,8 +119,12 @@ struct TableFunctionInitInput {
 	//! Runtime pipeline requirements, supplied only when initializing the source's local state.
 	PipelineExecutionOrder execution_order = PipelineExecutionOrder::ORDERED;
 	idx_t max_threads = 1;
-	//! (Optional) A hint that the plan needs at most this many rows from the scan. The function may use it to stop
-	//! early once it has emitted this many rows; ignoring it stays correct, a limit operator enforces the limit.
+	//! (Optional) A hint that the plan needs at most this many rows from the scan. It counts the rows the function
+	//! emits, summed over all of its threads, after the function has applied its own pushed-down filters.
+	//! The function may use it to stop handing out new work once that many rows were emitted; work that is already
+	//! assigned must still complete, so that under preserved insertion order a LIMIT keeps the first rows.
+	//! Ignoring the hint stays correct, a limit operator above the scan enforces the actual limit.
+	//! Only supplied when initializing the global state.
 	optional_idx row_limit;
 
 	bool CanRemoveFilterColumns() const {

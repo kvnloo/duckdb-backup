@@ -327,8 +327,6 @@ public:
 	//! The operator and file list of the scan this file is read for
 	optional_ptr<const PhysicalOperator> scan_op;
 	optional_ptr<const MultiFileList> scan_file_list;
-	//! A hint that the plan needs at most this many rows (see TableFunctionInitInput::row_limit)
-	optional_idx scan_row_limit;
 
 public:
 	//! The state of the wrapped function for this file, if it has been initialized

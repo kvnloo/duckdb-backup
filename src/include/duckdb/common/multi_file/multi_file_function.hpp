@@ -384,6 +384,11 @@ public:
 		auto &global_columns = bind_data.reader_bind.schema.empty() ? bind_data.columns : bind_data.reader_bind.schema;
 		auto result = bind_data.multi_file_reader->InitializeReader(
 		    reader_data, bind_data, global_columns, global_column_ids, table_filters, context, global_state);
+		if (result == ReaderInitializeType::INITIALIZED) {
+			// a filter on the mapped output drops rows after the reader. The reader must then emit more rows
+			// than the limit, so only readers without such a filter receive the hint.
+			reader.row_limit = reader_data.filter_after_mapping ? optional_idx() : global_state.row_limit;
+		}
 		if (result == ReaderInitializeType::INITIALIZED && !reader.deletion_filter) {
 			// the file list can describe the rows of a file to scan with its options
 			reader.deletion_filter = DatabaseInstance::GetDatabase(context).CreateFileFilter(context, reader);

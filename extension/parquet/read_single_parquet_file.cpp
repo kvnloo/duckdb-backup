@@ -260,7 +260,8 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleParquetFileInitGlobal(Clie
 		// by the caller, which outlives this scan
 		reader.deletion_filter = make_uniq<BorrowedDeleteFilter>(*file_input.deletion_filter);
 	}
-	result->state.row_limit = input.row_limit;
+	// our caller only sets the row-limit hint when every row this reader emits reaches the scan output
+	reader.row_limit = input.row_limit;
 	result->max_threads = MaxValue<idx_t>(reader.NumRowGroups(), 1);
 	return std::move(result);
 }

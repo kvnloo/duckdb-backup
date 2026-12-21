@@ -265,3 +265,65 @@ SELECT count(*), min(i), max(i) FROM (
 
 statement ok
 SET disabled_optimizers = '';
+
+# ---- filters that run after mapping drop rows above the reader: its row groups must not be capped ----
+
+# union_by_name with a per-file cast: the first file stores j as INTEGER while the union type is BIGINT, so the
+# two-column filter runs on the mapped output; the matching rows sit at the end of the file, past the row groups
+# that cover the limit
+statement ok
+COPY (SELECT i::BIGINT AS i, (CASE WHEN i >= 19990 THEN i ELSE i + 1 END)::INTEGER AS j FROM range(20000) t(i))
+TO '{TEST_DIR}/limit_mapped_cast.parquet' (ROW_GROUP_SIZE 2048);
+
+statement ok
+COPY (SELECT 0::BIGINT AS i, 1::BIGINT AS j) TO '{TEST_DIR}/limit_mapped_cast_2.parquet';
+
+query III nosort mapped_cast
+SELECT count(*), min(i), max(i) FROM (
+    SELECT i FROM read_parquet(
+        ['{TEST_DIR}/limit_mapped_cast.parquet', '{TEST_DIR}/limit_mapped_cast_2.parquet'],
+        union_by_name = true)
+    WHERE i = j LIMIT 10)
+----
+10	19990	19999
+
+statement ok
+SET disabled_optimizers = 'limit_pushdown_scan';
+
+query III nosort mapped_cast
+SELECT count(*), min(i), max(i) FROM (
+    SELECT i FROM read_parquet(
+        ['{TEST_DIR}/limit_mapped_cast.parquet', '{TEST_DIR}/limit_mapped_cast_2.parquet'],
+        union_by_name = true)
+    WHERE i = j LIMIT 10)
+----
+10	19990	19999
+
+statement ok
+SET disabled_optimizers = '';
+
+# a two-column filter on a hive partition column also runs on the mapped output; each file holds one
+# matching row at its end, past the row groups that cover the limit
+statement ok
+COPY (SELECT (i % 20000)::BIGINT AS i, (19998 + i // 20000)::BIGINT AS part FROM range(40000) t(i))
+TO '{TEST_DIR}/limit_hive' (FORMAT parquet, PARTITION_BY (part), ROW_GROUP_SIZE 2048);
+
+query III nosort mapped_hive
+SELECT count(*), min(i), max(i) FROM (
+    SELECT i FROM read_parquet('{TEST_DIR}/limit_hive/*/*.parquet', hive_partitioning = true)
+    WHERE i = part LIMIT 2)
+----
+2	19998	19999
+
+statement ok
+SET disabled_optimizers = 'limit_pushdown_scan';
+
+query III nosort mapped_hive
+SELECT count(*), min(i), max(i) FROM (
+    SELECT i FROM read_parquet('{TEST_DIR}/limit_hive/*/*.parquet', hive_partitioning = true)
+    WHERE i = part LIMIT 2)
+----
+2	19998	19999
+
+statement ok
+SET disabled_optimizers = '';

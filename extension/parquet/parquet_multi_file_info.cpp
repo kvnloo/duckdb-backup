@@ -630,9 +630,7 @@ shared_ptr<BaseUnionData> ParquetReader::GetUnionData(idx_t file_idx) {
 
 unique_ptr<GlobalTableFunctionState> ParquetMultiFileInfo::InitializeGlobalState(ClientContext &, MultiFileBindData &,
                                                                                  MultiFileGlobalState &global_state) {
-	auto result = make_uniq<ParquetReadGlobalState>(global_state.op);
-	result->row_limit = global_state.row_limit;
-	return std::move(result);
+	return make_uniq<ParquetReadGlobalState>(global_state.op);
 }
 
 unique_ptr<LocalTableFunctionState> ParquetMultiFileInfo::InitializeLocalState(ClientContext &,
@@ -648,8 +646,7 @@ bool ParquetReader::TryInitializeScan(ClientContext &context, GlobalTableFunctio
 		// scanned all row groups in this file
 		return false;
 	}
-	if (gstate.row_limit.IsValid() && !filters && !deletion_filter &&
-	    gstate.row_group_start >= gstate.row_limit.GetIndex()) {
+	if (row_limit.IsValid() && !filters && !deletion_filter && gstate.row_group_start >= row_limit.GetIndex()) {
 		// without filters every row is emitted, so the claimed row groups already cover the row limit
 		return false;
 	}
@@ -669,7 +666,7 @@ void ParquetReader::PrepareScan(ClientContext &context, GlobalTableFunctionState
 	auto &gstate = gstate_p.Cast<ParquetReadGlobalState>();
 	auto &lstate = lstate_p.Cast<ParquetReadLocalState>();
 	lstate.scan_state.op = gstate.op;
-	lstate.scan_state.row_limit = gstate.row_limit;
+	lstate.scan_state.row_limit = row_limit;
 	InitializeRowGroup(context, lstate.scan_state, lstate.group_index);
 }
 

@@ -58,8 +58,6 @@ struct ParquetReadGlobalState : public GlobalTableFunctionState {
 	idx_t row_group_index;
 	//! Starting row (within the current file) of the row group currently up for scanning
 	idx_t row_group_start = 0;
-	//! A hint that the plan needs at most this many rows (see TableFunctionInitInput::row_limit)
-	optional_idx row_limit;
 	//! Shared by workers that claim a row group of the current file.
 	shared_ptr<const ParquetFilterPlan> filter_plan;
 	//! (Optional) pointer to physical operator performing the scan

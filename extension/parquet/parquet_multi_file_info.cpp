@@ -671,7 +671,6 @@ void ParquetReader::PrepareScan(ClientContext &context, GlobalTableFunctionState
 	auto &gstate = gstate_p.Cast<ParquetReadGlobalState>();
 	auto &lstate = lstate_p.Cast<ParquetReadLocalState>();
 	lstate.scan_state.op = gstate.op;
-	lstate.scan_state.row_limit = row_limit;
 	InitializeRowGroup(context, lstate.scan_state, lstate.group_index);
 }
 

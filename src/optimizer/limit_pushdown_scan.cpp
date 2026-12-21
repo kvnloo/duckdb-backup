@@ -42,6 +42,10 @@ void LimitPushdownScan::TryPushLimit(LogicalOperator &limit_op) {
 		return;
 	}
 	auto &get = child.get().Cast<LogicalGet>();
+	if (!get.function.row_limit_pushdown) {
+		// the function does not act on the hint
+		return;
+	}
 	if (!get.children.empty()) {
 		// in-out functions emit several rows per input row
 		return;

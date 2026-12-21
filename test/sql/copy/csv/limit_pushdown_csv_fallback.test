@@ -1,5 +1,5 @@
 # name: test/sql/copy/csv/limit_pushdown_csv_fallback.test
-# description: LIMIT over a CSV glob stays exact - CSV readers report no exact per-file row counts
+# description: LIMIT over a CSV glob stays exact - read_csv does not act on the row-limit hint
 # group: [csv]
 
 statement ok

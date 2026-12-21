@@ -294,6 +294,7 @@ struct LimitHintScan {
 		TableFunction function(Identifier(name), {}, Scan, Bind, Init);
 		function.projection_pushdown = projection_pushdown;
 		function.filter_pushdown = true;
+		function.row_limit_pushdown = true;
 		function.supports_pushdown_type = DeclineFilter;
 		CreateTableFunctionInfo info(function);
 		Catalog::GetSystemCatalog(*con.context).CreateTableFunction(*con.context, info);

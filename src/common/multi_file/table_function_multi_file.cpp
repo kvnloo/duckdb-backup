@@ -997,6 +997,9 @@ TableFunction TableFunctionMultiFileWrapper::CreateFunction(TableFunction single
 	result.filter_prune = single_file_function.filter_prune;
 	result.supports_pushdown_type = single_file_function.supports_pushdown_type;
 	result.late_materialization = single_file_function.late_materialization;
+	// the scan acts on a row-limit hint when the wrapped function does, or when its exact per-file row counts
+	// let the scan stop opening files once the counted files cover the limit
+	result.row_limit_pushdown = single_file_function.row_limit_pushdown || settings.cardinality_is_exact;
 	// the declared stability of the wrapped function describes its executions independently of the file list, so it
 	// carries over to the multi-file scan - an explicitly volatile declaration is never upgraded
 	result.stability = single_file_function.stability;

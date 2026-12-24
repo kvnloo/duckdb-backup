@@ -797,6 +797,29 @@ TEST_CASE("BlockAllocator toggles allocation permission without changing pool ow
 	free(reused);
 }
 
+TEST_CASE("Aligned file buffers reuse only compatible cached allocations", "[api][allocation_cache]") {
+	constexpr idx_t SIZE = 512 * 1024;
+	BlockAllocator allocator(Allocator::DefaultAllocator(), DEFAULT_BLOCK_ALLOC_SIZE, 0);
+	data_ptr_t first;
+	{
+		FileBuffer buffer(allocator, FileBufferType::MANAGED_BUFFER, SIZE, 0);
+		first = buffer.InternalBuffer();
+	}
+	REQUIRE(allocator.GetCachedMemory() == SIZE);
+
+	auto ordinary = allocator.AllocateData(SIZE);
+	CHECK(ordinary != first);
+	allocator.FreeData(ordinary, SIZE);
+	REQUIRE(allocator.GetCachedMemory() == 2 * SIZE);
+	{
+		FileBuffer buffer(allocator, FileBufferType::MANAGED_BUFFER, SIZE, 0);
+		CHECK(buffer.InternalBuffer() == first);
+		CHECK(allocator.GetCachedMemory() == SIZE);
+	}
+	allocator.FlushAll();
+	CHECK(allocator.GetCachedMemory() == 0);
+}
+
 TEST_CASE("Allocation cache reuses compatible allocations and releases retained backing", "[api][allocation_cache]") {
 	bool pinned = false;
 #if defined(__linux__)

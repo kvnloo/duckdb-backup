@@ -813,9 +813,8 @@ static LogicalType StructureToTypeObject(ClientContext &context, const JSONStruc
 		if (map_inference_threshold != DConstants::INVALID_INDEX) {
 			// an empty object is not the same as a NULL value, but we know nothing about its values either;
 			// a MAP with NULL values keeps it intact and combines with any (map) type, or JSON at the depth limit
-			return LogicalType::MAP(
-			    LogicalType::VARCHAR,
-			    depth + 1 >= max_depth ? LogicalType::JSON() : LogicalType(LogicalType::SQLNULL));
+			return LogicalType::MAP(LogicalType::VARCHAR,
+			                        depth + 1 >= max_depth ? LogicalType::JSON() : LogicalType(LogicalType::SQLNULL));
 		}
 		return LogicalType::SQLNULL;
 	}

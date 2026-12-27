@@ -3,6 +3,7 @@
 #include "duckdb/parallel/async_result.hpp"
 #include "duckdb/transaction/commit_state.hpp"
 
+#include "duckdb/common/array.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/numeric_utils.hpp"
@@ -761,6 +762,20 @@ static bool CheckPruningFilters(const RowGroup &row_group, optional_ptr<ClientCo
                                 const vector<ScanFilterPruningState> &filters, idx_t row_start,
                                 optional<array_ptr<const idx_t>> offsets = {}) {
 	for (const auto &filter : filters) {
+		auto can_match = [&](const auto &stats) {
+			auto result =
+			    ExpressionFilter::CheckExpressionStatistics(context, *filter.expression, {stats.data(), stats.size()});
+			return result != FilterPropagateResult::FILTER_ALWAYS_FALSE &&
+			       result != FilterPropagateResult::FILTER_FALSE_OR_NULL;
+		};
+		if (filter.has_two_base_columns) {
+			array<BaseStatistics, 2> stats {{row_group.GetRawColumnData(filter.column_ids[0]).CopyStatistics(),
+			                                 row_group.GetRawColumnData(filter.column_ids[1]).CopyStatistics()}};
+			if (!can_match(stats)) {
+				return false;
+			}
+			continue;
+		}
 		vector<BaseStatistics> input_stats;
 		input_stats.reserve(filter.column_ids.size());
 		bool supported = true;
@@ -785,10 +800,7 @@ static bool CheckPruningFilters(const RowGroup &row_group, optional_ptr<ClientCo
 		if (!supported) {
 			continue;
 		}
-		const auto prune_result = ExpressionFilter::CheckExpressionStatistics(
-		    context, *filter.expression, array_ptr<const BaseStatistics>(input_stats.data(), input_stats.size()));
-		if (prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
-		    prune_result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+		if (!can_match(input_stats)) {
 			return false;
 		}
 	}
@@ -799,13 +811,13 @@ idx_t RowGroup::PruneFetchOffsets(const ColumnFetchState &state, idx_t row_start
 	const auto context = state.context.get().TryGetClientContext();
 	const auto &filters = *state.pruning_filters;
 	for (const auto &filter : filters.GetFilterList()) {
-		if (&filter.filter == state.index_filter.get()) {
+		if (&filter.filter == state.index_filter.get() || filter.IsAlwaysTrue()) {
 			continue;
 		}
 		const auto &index = filter.table_column_index;
 		if (index.IsRowIdColumn()) {
 			const auto [begin, end] = FetchRowIdRange(row_start, offsets);
-			auto result = CheckRowIdFilter(filter.filter, begin, end);
+			auto result = filter.CheckStatistics(nullptr, CreateRowIdStats(begin, end), offsets.size());
 			if (result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
 			    result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
 				return 0;

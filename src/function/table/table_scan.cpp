@@ -9,6 +9,7 @@
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/dependency_list.hpp"
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/enums/expression_type.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
@@ -36,6 +37,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
@@ -209,6 +211,8 @@ public:
 	unsafe_vector<row_t> row_ids;
 	//! The single-column filter used by an ART lookup, if any.
 	optional_ptr<const TableFilter> index_filter;
+	//! A rowid filter satisfied by every persistent candidate.
+	optional_idx covered_rowid_filter;
 	//! One prepared filter bundle shared by fetched-row and transaction-local readers.
 	TableScanInput scan_input;
 	//! True, if no more row IDs must be scanned.
@@ -234,9 +238,14 @@ public:
 		}
 		if (!row_ids.empty()) {
 			auto &filters = l_state->fetch_filters;
-			filters.Initialize(context.client, scan_input);
-			if (index_filter && (filters.GetFilterList().size() > 1 || !filters.GetPruningFilters().empty())) {
+			filters.Initialize(context.client, scan_input, index_filter);
+			const idx_t covered_filters = covered_rowid_filter.IsValid() ? 2 : 1;
+			if (index_filter &&
+			    (filters.GetFilterList().size() > covered_filters || !filters.GetPruningFilters().empty())) {
 				D_ASSERT(row_ids.back() < MAX_ROW_ID);
+				if (covered_rowid_filter.IsValid()) {
+					filters.SetFilterAlwaysTrue(covered_rowid_filter.GetIndex());
+				}
 				l_state->fetch_state.pruning_filters = filters;
 				l_state->fetch_state.index_filter = index_filter;
 			}
@@ -916,12 +925,69 @@ unique_ptr<GlobalTableFunctionState> DuckTableScanInitGlobal(ClientContext &cont
 	return std::move(g_state);
 }
 
+static optional_idx PruneIndexRowIds(const TableFunctionInitInput &input, unsafe_vector<row_t> &row_ids) {
+	const auto filters = input.filters->GetFilters();
+	for (idx_t i = 0; i < input.filters->ColumnFilterCount(); i++) {
+		const auto &filter = *filters[i];
+		if (!input.column_indexes[filter.GetColumnIndexes()[0]].IsRowIdColumn()) {
+			continue;
+		}
+		const auto &expr = *ExpressionFilter::GetExpressionFilter(filter, "PruneIndexRowIds").expr;
+		if (!BoundComparisonExpression::IsComparison(expr)) {
+			continue;
+		}
+		ExpressionType comparison;
+		auto constant =
+		    ExpressionFilter::TryGetColumnConstantComparison(expr.Cast<BoundFunctionExpression>(), comparison);
+		if (!constant || constant->GetValue().IsNull() || constant->GetValue().type() != LogicalType::ROW_TYPE) {
+			continue;
+		}
+		// Pruning must not hide errors or side effects of earlier filters.
+		for (const auto &entry : input.filters->ColumnFilters()) {
+			const auto &other = *ExpressionFilter::GetExpressionFilter(entry.Filter(), "PruneIndexRowIds").expr;
+			if (other.CanThrow() || other.IsVolatile() || ExpressionBarrier::Contains(other)) {
+				return {};
+			}
+		}
+		// The sorted, unique ART row IDs exclude transaction-local rows.
+		const auto value = constant->GetValue().GetValueUnsafe<row_t>();
+		const auto [lower, upper] = std::equal_range(row_ids.begin(), row_ids.end(), value);
+		switch (comparison) {
+		case ExpressionType::COMPARE_EQUAL:
+		case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
+			row_ids.assign(lower != upper ? 1 : 0, value);
+			break;
+		case ExpressionType::COMPARE_NOTEQUAL:
+		case ExpressionType::COMPARE_DISTINCT_FROM:
+			row_ids.erase(lower, upper);
+			break;
+		case ExpressionType::COMPARE_LESSTHAN:
+		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+			row_ids.erase(comparison == ExpressionType::COMPARE_LESSTHAN ? lower : upper, row_ids.end());
+			break;
+		case ExpressionType::COMPARE_GREATERTHAN:
+		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+			row_ids.erase(row_ids.begin(), comparison == ExpressionType::COMPARE_GREATERTHAN ? upper : lower);
+			break;
+		default:
+			continue;
+		}
+		return i;
+	}
+	return {};
+}
+
 unique_ptr<GlobalTableFunctionState> DuckIndexScanInitGlobal(ClientContext &context, TableFunctionInitInput &input,
                                                              const TableScanBindData &bind_data,
                                                              unsafe_vector<row_t> &&row_ids,
                                                              optional_ptr<const TableFilter> index_filter,
                                                              StorageLockKey vacuum_lock) {
+	optional_idx covered_rowid_filter;
+	if (index_filter && !row_ids.empty()) {
+		covered_rowid_filter = PruneIndexRowIds(input, row_ids);
+	}
 	auto g_state = make_uniq<DuckIndexScanState>(context, input.bind_data.get(), std::move(row_ids));
+	g_state->covered_rowid_filter = covered_rowid_filter;
 	g_state->index_filter = index_filter;
 	g_state->vacuum_lock = std::move(vacuum_lock);
 

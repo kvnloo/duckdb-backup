@@ -530,7 +530,7 @@ FilterPropagateResult ColumnData::CheckZonemap(ColumnScanState &state, const Sca
 	        : *state.current;
 	// segment rows are relative to the row group
 	checked_end = checked_segment.GetRowStart() + checked_segment.GetNode().count;
-	return CheckSegmentStatistics(state.context.get().TryGetClientContext(), checked_segment, expr_filter);
+	return CheckSegmentStatistics(state.context.get().TryGetClientContext(), checked_segment, filter);
 }
 
 optional_ptr<SegmentNode<ColumnSegment>> ColumnData::GetZonemapSegment(const ScanFilter &filter, idx_t row) const {
@@ -548,9 +548,8 @@ FilterPropagateResult ColumnData::CheckZonemapAt(ColumnScanState &state, const S
 	if (!segment) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
-	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter.filter, "ColumnData::CheckZonemapAt");
 	checked_end = segment->GetRowEnd();
-	return CheckSegmentStatistics(state.context.get().TryGetClientContext(), *segment, expr_filter);
+	return CheckSegmentStatistics(state.context.get().TryGetClientContext(), *segment, filter);
 }
 
 array_ptr<idx_t> ColumnData::PruneFetchOffsets(optional_ptr<ClientContext> context, const ScanFilter &filter,
@@ -564,12 +563,21 @@ array_ptr<idx_t> ColumnData::PruneFetchOffsets(optional_ptr<ClientContext> conte
 		return result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
 		       result == FilterPropagateResult::FILTER_FALSE_OR_NULL;
 	};
+	if (filter.UseFetchInFilter(offsets.size()) && !filter.sorted_in && !filter.row_filter) {
+		return offsets;
+	}
 	auto segment = TypeIsNumeric(type.InternalType()) ? GetZonemapSegment(filter, offsets[0]) : nullptr;
 	idx_t segment_end = segment ? segment->GetRowEnd() : 0;
 	// Skip the row-group check when one segment and its updates cover all candidates.
 	const bool single_segment = segment && offsets[offsets.size() - 1] < segment_end;
 	if (!single_segment) {
-		auto result = CheckZonemap(context, index, filter.filter);
+		FilterPropagateResult result;
+		if (filter.UseFetchInFilter(offsets.size())) {
+			lock_guard<mutex> guard(stats_lock);
+			result = filter.CheckStatistics(context, stats->statistics, offsets.size());
+		} else {
+			result = CheckZonemap(context, index, filter.filter);
+		}
 		if (rejects(result)) {
 			return offsets.SubArray(0, 0);
 		}
@@ -578,8 +586,7 @@ array_ptr<idx_t> ColumnData::PruneFetchOffsets(optional_ptr<ClientContext> conte
 		}
 	}
 
-	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter.filter, "ColumnData::PruneFetchOffsets");
-	bool skip_segment = rejects(CheckSegmentStatistics(context, *segment, expr_filter));
+	bool skip_segment = rejects(CheckSegmentStatistics(context, *segment, filter, offsets.size()));
 	if (single_segment) {
 		return skip_segment ? offsets.SubArray(0, 0) : offsets;
 	}
@@ -588,7 +595,7 @@ array_ptr<idx_t> ColumnData::PruneFetchOffsets(optional_ptr<ClientContext> conte
 		if (offset >= segment_end) {
 			segment = data.GetSegment(offset);
 			segment_end = segment->GetRowEnd();
-			skip_segment = rejects(CheckSegmentStatistics(context, *segment, expr_filter));
+			skip_segment = rejects(CheckSegmentStatistics(context, *segment, filter, offsets.size()));
 		}
 		return skip_segment;
 	});
@@ -596,14 +603,12 @@ array_ptr<idx_t> ColumnData::PruneFetchOffsets(optional_ptr<ClientContext> conte
 }
 
 FilterPropagateResult ColumnData::CheckSegmentStatistics(optional_ptr<ClientContext> context,
-                                                         SegmentNode<ColumnSegment> &segment,
-                                                         ExpressionFilter &expr_filter) {
+                                                         SegmentNode<ColumnSegment> &segment, const ScanFilter &filter,
+                                                         idx_t candidate_count) {
 	FilterPropagateResult prune_result;
 	{
 		lock_guard<mutex> l(stats_lock);
-		auto &segment_stats = segment.GetNode().GetStatsMutable();
-		prune_result =
-		    context ? expr_filter.CheckStatistics(*context, segment_stats) : expr_filter.CheckStatistics(segment_stats);
+		prune_result = filter.CheckStatistics(context, segment.GetNode().GetStatsMutable(), candidate_count);
 	}
 	if (prune_result == FilterPropagateResult::NO_PRUNING_POSSIBLE) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
@@ -614,8 +619,7 @@ FilterPropagateResult ColumnData::CheckSegmentStatistics(optional_ptr<ClientCont
 		return prune_result;
 	}
 	// combine the update and original prune result
-	FilterPropagateResult update_result =
-	    context ? expr_filter.CheckStatistics(*context, *update_stats) : expr_filter.CheckStatistics(*update_stats);
+	auto update_result = filter.CheckStatistics(context, *update_stats, candidate_count);
 	if (prune_result == update_result) {
 		return prune_result;
 	}
@@ -655,11 +659,15 @@ const BaseStatistics &ColumnData::GetChildStats(const ColumnData &child) const {
 }
 
 unique_ptr<BaseStatistics> ColumnData::GetStatistics() const {
+	return make_uniq<BaseStatistics>(CopyStatistics());
+}
+
+BaseStatistics ColumnData::CopyStatistics() const {
 	if (!stats) {
 		throw InternalException("ColumnData::GetStatistics called on a column without stats");
 	}
 	lock_guard<mutex> l(stats_lock);
-	return stats->statistics.ToUnique();
+	return stats->statistics.Copy();
 }
 
 void ColumnData::MergeStatistics(const BaseStatistics &other) {

@@ -25,6 +25,7 @@
 namespace duckdb {
 class AdaptiveFilter;
 class BlockAllocator;
+class BoundOperatorExpression;
 struct PrefetchState;
 class AsyncTask;
 class ColumnSegment;
@@ -193,6 +194,18 @@ struct ScanFilter {
 	TableFilter &filter;
 	bool always_true;
 	unique_ptr<TableFilterState> filter_state;
+	//! For ART fetches, borrow an ordered IN list from the scan predicate.
+	idx_t optional_in_count = 0;
+	optional_ptr<const BoundOperatorExpression> sorted_in;
+	optional_ptr<const Expression> row_filter;
+
+	FilterPropagateResult CheckStatistics(optional_ptr<ClientContext> context, const BaseStatistics &stats,
+	                                      idx_t candidate_count = 0) const;
+
+	bool UseFetchInFilter(idx_t candidate_count) const {
+		constexpr idx_t MAX_IN_VALUES_PER_CANDIDATE = 32;
+		return sorted_in || optional_in_count > MAX_IN_VALUES_PER_CANDIDATE * candidate_count;
+	}
 
 	bool IsAlwaysTrue() const {
 		return always_true;
@@ -205,6 +218,7 @@ struct ScanFilterPruningState {
 
 	unique_ptr<const Expression> expression;
 	vector<StorageIndex> column_ids;
+	bool has_two_base_columns;
 };
 
 //! Immutable mapped filter programs shared by the readers of one scan execution.
@@ -244,7 +258,8 @@ private:
 class ScanFilterInfo {
 public:
 	~ScanFilterInfo();
-	void Initialize(optional_ptr<ClientContext> context, const TableScanInput &input);
+	void Initialize(optional_ptr<ClientContext> context, const TableScanInput &input,
+	                optional_ptr<const TableFilter> index_filter = nullptr);
 
 	const vector<ScanFilter> &GetFilterList() const {
 		return filter_list;

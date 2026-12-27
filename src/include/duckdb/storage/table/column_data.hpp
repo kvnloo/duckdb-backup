@@ -249,6 +249,7 @@ public:
 	void MergeStatistics(const BaseStatistics &other);
 	void MergeIntoStatistics(BaseStatistics &other);
 	unique_ptr<BaseStatistics> GetStatistics() const;
+	BaseStatistics CopyStatistics() const;
 	const BaseStatistics &GetStatisticsRef() const;
 
 protected:
@@ -283,7 +284,8 @@ protected:
 	static bool IsDirectNullCheckFilter(const TableFilter &filter);
 	//! Checks the filter against the statistics of one segment and of the updates of the column
 	FilterPropagateResult CheckSegmentStatistics(optional_ptr<ClientContext> context,
-	                                             SegmentNode<ColumnSegment> &segment, ExpressionFilter &expr_filter);
+	                                             SegmentNode<ColumnSegment> &segment, const ScanFilter &filter,
+	                                             idx_t candidate_count = 0);
 	FilterPropagateResult CheckValidityZonemap(ColumnScanState &state, const ScanFilter &filter,
 	                                           optional_idx &checked_end, ColumnData &validity_column);
 

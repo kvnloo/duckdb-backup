@@ -128,12 +128,38 @@ SELECT id FROM pruning.sparse WHERE id BETWEEN 4095 AND 4100 AND id <> 4098 AND 
 4096
 4100
 
+# A reversed comparison keeps the boundary, and the other filter still applies.
+query I rowsort
+SELECT id FROM pruning.sparse WHERE id BETWEEN 4095 AND 4100 AND 4096 <= rowid AND lookup_key = 42
+----
+4096
+4098
+4100
+
+# A rowid exclusion can remove a candidate inside a row group.
+query I rowsort
+SELECT id FROM pruning.sparse WHERE id BETWEEN 4095 AND 4098 AND rowid <> 4096
+----
+4095
+4097
+4098
+
 # The only remaining filter compares two columns, including the index key.
 query I
 SELECT id FROM pruning.sparse WHERE id IN (2, 10, 100, 4096, 6144) AND id < lookup_key ORDER BY id
 ----
 2
 10
+
+# The range excludes 2, the IN list skips the second group and the join rejects 6144.
+query IT rowsort
+SELECT id, payload FROM pruning.sparse
+WHERE id IN (2, 2048, 4096, 6144)
+  AND event_time >= 2048
+  AND event_time IN (4096, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32,
+                     34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62, 6146)
+----
+4096	row-4096
 
 query I rowsort
 SELECT id FROM pruning.sparse
@@ -184,6 +210,18 @@ SELECT count(*), count(*) FILTER (WHERE id >= 8192), max(id) FROM pruning.events
 WHERE lookup_key = 42 AND event_time >= 6144 AND event_time < 8192
 ----
 1025	1	10000
+
+# The rowid bound covers every persistent candidate, but none of the local rows.
+query II
+SELECT count(*), max(id) FROM pruning.events WHERE lookup_key = 42 AND rowid <= 8190
+----
+4096	8190
+
+# Discarding all persistent row IDs must still leave the local scan active.
+query I
+SELECT id FROM pruning.events WHERE lookup_key = 43 AND rowid >= 8192
+----
+10002
 
 # Pruning every persistent candidate must not suppress a matching transaction-local row.
 query I

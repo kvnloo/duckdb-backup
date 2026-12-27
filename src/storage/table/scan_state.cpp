@@ -3,13 +3,16 @@
 #include "duckdb/execution/adaptive_filter.hpp"
 #include "duckdb/execution/scan_filter_executor.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/optimizer/expression_heuristics.hpp"
 #include "duckdb/parallel/async_result.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/table/column_data.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
 #include "duckdb/storage/table/row_group.hpp"
@@ -93,6 +96,93 @@ idx_t TableScanState::RowsScanned() const {
 	return table_state.rows_scanned + local_state.rows_scanned;
 }
 
+static void PrepareFetchInFilter(ScanFilter &filter, const Expression &expr) {
+	if (expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+		for (const auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
+			PrepareFetchInFilter(filter, *child);
+		}
+		return;
+	}
+	if (!ExpressionFilter::IsRootOptionalExpression(expr)) {
+		// Keep a lone required conjunct directly. For several, check the original conjunction.
+		filter.row_filter = filter.row_filter
+		                        ? *ExpressionFilter::GetExpressionFilter(filter.filter, "PrepareFetchInFilter").expr
+		                        : expr;
+		return;
+	}
+	auto child = ExpressionFilter::GetOptionalFilterChild(expr);
+	if (!child || child->GetExpressionType() != ExpressionType::COMPARE_IN ||
+	    !ExpressionFilter::IsPruningOnlyExpression(expr)) {
+		return;
+	}
+	const auto &in = child->Cast<BoundOperatorExpression>();
+	const auto &values = in.GetChildren();
+	filter.optional_in_count += values.size() - 1;
+	const auto &inputs = expr.Cast<BoundFunctionExpression>().GetChildren();
+	if (filter.sorted_in || inputs.size() != 1 || inputs[0]->GetExpressionClass() != ExpressionClass::BOUND_REF ||
+	    !values[0]->GetReturnType().IsIntegral() || !ExpressionFilter::IsNativeInFilter(in)) {
+		return;
+	}
+	// FilterCombiner sorts integer IN lists when checking for dense ranges. Other producers may not.
+	optional_ptr<const Value> previous;
+	for (idx_t i = 1; i < values.size(); i++) {
+		const auto &value = values[i]->Cast<BoundConstantExpression>().GetValue();
+		if (value.IsNull() || value.type() != values[0]->GetReturnType() || (previous && value < *previous)) {
+			return;
+		}
+		previous = value;
+	}
+	filter.sorted_in = in;
+}
+
+static bool CanMatchSortedIn(const BoundOperatorExpression &in, const BaseStatistics &stats) {
+	if (!stats.CanHaveNoNull()) {
+		return false;
+	}
+	if (!NumericStats::HasMinMax(stats)) {
+		return true;
+	}
+	const auto &values = in.GetChildren();
+	const auto min = NumericStats::Min(stats);
+	if (values.back()->Cast<BoundConstantExpression>().GetValue() < min) {
+		return false;
+	}
+	const auto max = NumericStats::Max(stats);
+	const auto &first = values[1]->Cast<BoundConstantExpression>().GetValue();
+	if (min <= first) {
+		return first <= max;
+	}
+	// Find the first IN constant in or above the range.
+	auto it = std::lower_bound(values.begin() + 1, values.end(), min,
+	                           [](const unique_ptr<Expression> &entry, const Value &bound) {
+		                           return entry->Cast<BoundConstantExpression>().GetValue() < bound;
+	                           });
+	return (*it)->Cast<BoundConstantExpression>().GetValue() <= max;
+}
+
+FilterPropagateResult ScanFilter::CheckStatistics(optional_ptr<ClientContext> context, const BaseStatistics &stats,
+                                                  idx_t candidate_count) const {
+	if (!UseFetchInFilter(candidate_count)) {
+		const auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "ScanFilter::CheckStatistics");
+		return ExpressionFilter::CheckExpressionStatistics(context, *expr_filter.expr, stats);
+	}
+	// Check the required conjuncts without re-evaluating optional filters.
+	if (row_filter) {
+		auto result = row_filter->GetExpressionType() == ExpressionType::CONJUNCTION_AND
+		                  ? ExpressionFilter::CheckRowStatistics(context, *row_filter, stats)
+		                  : ExpressionFilter::CheckExpressionStatistics(context, *row_filter, stats);
+		if (result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+		    result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+			return result;
+		}
+	}
+	if (sorted_in && sorted_in->GetChildren()[0]->GetReturnType() == stats.GetType() &&
+	    !CanMatchSortedIn(*sorted_in, stats)) {
+		return FilterPropagateResult::FILTER_ALWAYS_FALSE;
+	}
+	return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+}
+
 ScanFilter::ScanFilter(ClientContext &context, ProjectionIndex index, const vector<StorageIndex> &column_ids,
                        TableFilter &filter)
     : scan_column_index(index), table_column_index(column_ids[index]), filter(filter), always_true(false) {
@@ -123,6 +213,10 @@ ScanFilterPruningState::ScanFilterPruningState(const ExpressionFilter &filter, c
 		}
 		column_ids.push_back(scan_columns[index.GetIndex()]);
 	}
+	has_two_base_columns =
+	    column_ids.size() == 2 && std::all_of(column_ids.begin(), column_ids.end(), [](const StorageIndex &column) {
+		    return !IsVirtualColumn(column.GetPrimaryIndex()) && !column.IsPushdownExtract();
+	    });
 }
 
 static vector<bool> GetRowFilterPredecessors(const TableFilterSet &filters, const PreparedScanFilters &prepared,
@@ -190,7 +284,8 @@ TableScanInput::TableScanInput(vector<StorageIndex> column_ids_p, optional_ptr<T
 	prepared_filters = std::move(result);
 }
 
-void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, const TableScanInput &input) {
+void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, const TableScanInput &input,
+                                optional_ptr<const TableFilter> index_filter) {
 	auto filters = input.filters;
 	const auto &column_ids = input.column_ids;
 	ReleaseInputs();
@@ -216,6 +311,11 @@ void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, const Table
 	filter_list.reserve(filters->ColumnFilterCount());
 	for (auto &entry : filters->ColumnFilters()) {
 		filter_list.emplace_back(*context, entry.GetIndex(), column_ids, entry.Filter());
+		if (index_filter && &entry.Filter() != index_filter.get() &&
+		    !column_ids[entry.GetIndex()].IsPushdownExtract()) {
+			const auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "ScanFilterInfo");
+			PrepareFetchInFilter(filter_list.back(), *filter.expr);
+		}
 	}
 	column_has_filter.reserve(column_ids.size());
 	for (auto col_idx : ProjectionIndex::GetIndexes(column_ids.size())) {

@@ -653,6 +653,10 @@ static ColumnMapResult MapColumnToLocal(ClientContext &context, const MultiFileC
 			// an all-NULL map is an empty object, so read the column as a whole and cast it to the struct
 			result.column_map = Value(local_column.name);
 			result.column_index = make_uniq<ColumnIndex>(global_index.RemapRootIndex(local_idx.GetIndex()));
+			if (global_index.HasType()) {
+				// read the map with its type in this file, a pushed-down cast applies to the struct
+				result.column_index->SetType(local_column.type);
+			}
 			result.mapping = std::move(mapping);
 			result.local_column = local_column;
 			return result;

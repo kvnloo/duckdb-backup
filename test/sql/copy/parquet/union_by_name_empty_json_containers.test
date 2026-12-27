@@ -258,6 +258,14 @@ ORDER BY s.z;
 {'o': {'k': NULL}, 'z': 1}
 {'o': {'k': 7}, 'z': 2}
 
+query I
+SELECT s.o::VARCHAR
+FROM read_parquet(['{TEST_DIR}/{first}.parquet', '{TEST_DIR}/{second}.parquet'], union_by_name = true)
+ORDER BY s.z;
+----
+{'k': NULL}
+{'k': 7}
+
 endloop
 
 # containers that were empty throughout the sample are typed NULL, so content that only shows up after the sample is

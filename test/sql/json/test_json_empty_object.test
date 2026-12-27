@@ -45,6 +45,23 @@ select typeof(o), typeof(l) from read_json('{TEST_DIR}/containers.json', map_inf
 ----
 "NULL"	"NULL"[]
 
+# at the depth limit an empty object uses JSON as its value type, so later values still read
+statement ok
+copy (select unnest(['{"a": [], "o": {}}', '{"a": [1], "o": {"k": 1}}']))
+to '{TEST_DIR}/depth.json' (FORMAT CSV, quote '', header 0)
+
+query I
+select a from read_json('{TEST_DIR}/depth.json', maximum_depth = 2, sample_size = 1)
+----
+[]
+[1]
+
+query I
+select o from read_json('{TEST_DIR}/depth.json', maximum_depth = 2, sample_size = 1)
+----
+{}
+{k=1}
+
 # can't force it to have an empty struct
 statement error
 select * from read_json('{TEST_DIR}/my.json', columns={a: 'STRUCT()'})

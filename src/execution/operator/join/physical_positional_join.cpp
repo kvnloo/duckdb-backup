@@ -96,10 +96,21 @@ idx_t PositionalJoinGlobalState::Refill() {
 }
 
 idx_t PositionalJoinGlobalState::CopyData(DataChunk &output, const idx_t count, const idx_t col_offset) {
-	if (!source_offset && (source_count >= count || exhausted)) {
-		//	Fast track: aligned and has enough data
+	if (exhausted) {
+		// Fast track: RHS exhausted, fill with NULL constants of exact size
+		for (idx_t i = 0; i < source.ColumnCount(); ++i) {
+			ConstantVector::SetNull(output.data[col_offset + i], count_t(count));
+		}
+	} else if (!source_offset && source_count == count) {
+		// Fast track: aligned and exact size match
 		for (idx_t i = 0; i < source.ColumnCount(); ++i) {
 			output.data[col_offset + i].Reference(source.data[i]);
+		}
+		source_offset += count;
+	} else if (source_count - source_offset >= count) {
+		// Fast track: slice directly without copying or mutating source's buffer size
+		for (idx_t i = 0; i < source.ColumnCount(); ++i) {
+			output.data[col_offset + i].Slice(source.data[i], source_offset, source_offset + count);
 		}
 		source_offset += count;
 	} else {

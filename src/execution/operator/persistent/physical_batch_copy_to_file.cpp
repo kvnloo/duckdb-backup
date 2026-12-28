@@ -2,6 +2,7 @@
 #include "duckdb/common/file_system.hpp"
 
 #include "duckdb/common/allocator.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/queue.hpp"
 #include "duckdb/common/types/batched_data_collection.hpp"

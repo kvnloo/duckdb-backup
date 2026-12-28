@@ -75,3 +75,17 @@ query I
 SELECT TRY_CAST(CAST([1, 2] AS VARIANT) AS "NULL"[])
 ----
 NULL
+
+# every row is read and set on its own
+query I
+SELECT list_transform(CAST(v AS "NULL"[]), lambda x: x IS NULL)
+FROM (VALUES (CAST([NULL::"NULL"] AS VARIANT)), (CAST([NULL::"NULL", NULL::"NULL"] AS VARIANT))) t(v)
+----
+[true]
+[true, true]
+
+statement error
+SELECT CAST(v AS "NULL"[])
+FROM (VALUES (CAST([NULL::"NULL"] AS VARIANT)), (CAST([42] AS VARIANT))) t(v)
+----
+Conversion Error: Can't convert from VARIANT(INT32) to '"NULL"[]'

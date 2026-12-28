@@ -108,13 +108,37 @@ SET debug_physical_table_scan_execution_strategy = 'SYNCHRONOUS'
 
 # Keep a prefix and suffix around a rejected row group in a single candidate batch.
 statement ok
-CREATE TABLE pruning.sparse AS SELECT * FROM pruning.events ORDER BY id
+CREATE TABLE pruning.sparse AS
+SELECT *, event_time::UHUGEINT AS unsigned_time FROM pruning.events ORDER BY id
 
 statement ok
 CREATE INDEX sparse_id ON pruning.sparse(id)
 
 statement ok
 CHECKPOINT pruning
+
+# ART selects both ends of three row groups. Only the UHUGEINT lists reach the scan unsorted.
+foreach col event_time unsigned_time
+
+# The sorted list ends at the minimum of the third group.
+query I rowsort
+SELECT id FROM pruning.sparse
+WHERE id IN (0, 2047, 2048, 4095, 4096, 6143) AND {col} IN (4096, 2048, 0, 1, 2)
+----
+0
+2048
+4096
+
+# The first and subsequent values found in the sorted list can equal a group maximum.
+query I rowsort
+SELECT id FROM pruning.sparse
+WHERE id IN (0, 2047, 2048, 4095, 4096, 6143) AND {col} IN (4095, 2047, 6143, 8000, 9000)
+----
+2047
+4095
+6143
+
+endloop
 
 foreach mode SYNCHRONOUS TASK_EXECUTOR
 

@@ -20,6 +20,7 @@
 #include "duckdb/parser/parsed_data/sample_options.hpp"
 #include "duckdb/common/enums/scan_options.hpp"
 #include "duckdb/storage/storage_index.hpp"
+#include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
 
 namespace duckdb {
@@ -198,6 +199,8 @@ struct ScanFilter {
 	idx_t optional_in_count = 0;
 	optional_ptr<const BoundOperatorExpression> sorted_in;
 	optional_ptr<const Expression> row_filter;
+	//! Per-worker selectivity of expensive pre-fetch checks, independent of the row filter.
+	unique_ptr<SelectivityOptionalFilterState::SelectivityStats> fetch_selectivity;
 
 	FilterPropagateResult CheckStatistics(optional_ptr<ClientContext> context, const BaseStatistics &stats,
 	                                      idx_t candidate_count = 0) const;

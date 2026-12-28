@@ -239,13 +239,13 @@ public:
 		if (!row_ids.empty()) {
 			auto &filters = l_state->fetch_filters;
 			filters.Initialize(context.client, scan_input, index_filter);
+			if (covered_rowid_filter.IsValid()) {
+				filters.SetFilterAlwaysTrue(covered_rowid_filter.GetIndex());
+			}
 			const idx_t covered_filters = covered_rowid_filter.IsValid() ? 2 : 1;
 			if (index_filter &&
 			    (filters.GetFilterList().size() > covered_filters || !filters.GetPruningFilters().empty())) {
 				D_ASSERT(row_ids.back() < MAX_ROW_ID);
-				if (covered_rowid_filter.IsValid()) {
-					filters.SetFilterAlwaysTrue(covered_rowid_filter.GetIndex());
-				}
 				l_state->fetch_state.pruning_filters = filters;
 				l_state->fetch_state.index_filter = index_filter;
 			}
@@ -264,7 +264,7 @@ public:
 		return std::move(l_state);
 	}
 
-	//! The index scan can return a superset of the matching rows, so apply all table filters to the fetched rows.
+	//! The index can return a superset, so its lookup predicate still needs to be checked.
 	static void FilterFetchedRows(ScanFilterInfo &filter_info, DataChunk &chunk) {
 		if (chunk.size() == 0) {
 			return;
@@ -278,6 +278,9 @@ public:
 			const auto &permutation = adaptive_filter->GetPermutation();
 			for (idx_t i = 0; i < filter_list.size(); i++) {
 				auto &filter = filter_list[permutation[i]];
+				if (filter.IsAlwaysTrue()) {
+					continue;
+				}
 				ColumnSegment::FilterSelection(sel, chunk.data[filter.scan_column_index], *filter.filter_state, count,
 				                               approved_tuple_count);
 				if (approved_tuple_count == 0) {

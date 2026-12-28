@@ -1,0 +1,18 @@
+# name: benchmark/micro/index/point/art_scattered_function.benchmark
+# description: Scattered ART candidates with a function filter that cannot prune row groups
+# group: [point]
+
+name Scattered ART candidates with a function filter
+group art
+cache art_scattered_candidates.duckdb
+
+init
+SET threads = 1;
+
+load benchmark/micro/index/point/art_scattered.sql
+
+run
+SELECT count(payload) FROM events WHERE k = 42 AND round(r / 2, 1) = 0.5;
+
+result I
+67

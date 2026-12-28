@@ -80,6 +80,18 @@ SELECT count(*) FROM segment.events WHERE lookup_key = 42 AND ts >= 30720
 statement ok
 UPDATE segment.events SET ts = 30720 WHERE id = 42
 
+# The IN list misses the original segment range. Only the new snapshot sees the updated match.
+query II reader
+SELECT id, ts FROM segment.events WHERE lookup_key = 42 AND ts IN (30720, 30762, 30764, 30766, 30768)
+----
+30762	30762
+
+query II
+SELECT id, ts FROM segment.events WHERE lookup_key = 42 AND ts IN (30720, 30762, 30764, 30766, 30768) ORDER BY id
+----
+42	30720
+30762	30762
+
 query III reader
 SELECT count(*), min(id), max(id) FROM segment.events WHERE lookup_key = 42 AND ts >= 30720
 ----

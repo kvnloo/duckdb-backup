@@ -824,7 +824,20 @@ idx_t RowGroup::PruneFetchOffsets(const ColumnFetchState &state, idx_t row_start
 			}
 			continue;
 		}
+		auto &stats = filter.fetch_selectivity;
+		if (stats && !stats->IsActive()) {
+			stats->Update(0, 0);
+			continue;
+		}
+		const auto before = offsets.size();
+		// Skipping a long IN list tells us nothing about its selectivity.
+		if (filter.UseFetchInFilter(before) && !filter.sorted_in && !filter.row_filter) {
+			continue;
+		}
 		offsets = GetColumn(index).PruneFetchOffsets(context, filter, offsets);
+		if (stats) {
+			stats->Update(offsets.size(), before);
+		}
 		if (offsets.empty()) {
 			return 0;
 		}

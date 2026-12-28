@@ -2,6 +2,7 @@
 
 #include "duckdb/execution/adaptive_filter.hpp"
 #include "duckdb/execution/scan_filter_executor.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/optimizer/expression_heuristics.hpp"
@@ -133,6 +134,21 @@ static void PrepareFetchInFilter(ScanFilter &filter, const Expression &expr) {
 		previous = value;
 	}
 	filter.sorted_in = in;
+}
+
+static bool HasComputedFetchComparison(const Expression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {
+		const auto &children = expr.Cast<BoundConjunctionExpression>().GetChildren();
+		return std::any_of(children.begin(), children.end(),
+		                   [](const auto &child) { return HasComputedFetchComparison(*child); });
+	}
+	if (!BoundComparisonExpression::IsComparison(expr) && expr.GetExpressionType() != ExpressionType::COMPARE_BETWEEN) {
+		return false;
+	}
+	const auto &children = expr.Cast<BoundFunctionExpression>().GetChildren();
+	return std::any_of(children.begin(), children.end(), [](const auto &child) {
+		return child->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION;
+	});
 }
 
 static bool CanMatchSortedIn(const BoundOperatorExpression &in, const BaseStatistics &stats) {
@@ -311,10 +327,16 @@ void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, const Table
 	filter_list.reserve(filters->ColumnFilterCount());
 	for (auto &entry : filters->ColumnFilters()) {
 		filter_list.emplace_back(*context, entry.GetIndex(), column_ids, entry.Filter());
-		if (index_filter && &entry.Filter() != index_filter.get() &&
-		    !column_ids[entry.GetIndex()].IsPushdownExtract()) {
-			const auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "ScanFilterInfo");
-			PrepareFetchInFilter(filter_list.back(), *filter.expr);
+		auto &filter = filter_list.back();
+		if (!index_filter || &entry.Filter() == index_filter.get() || filter.table_column_index.IsPushdownExtract()) {
+			continue;
+		}
+		const auto &expr_filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "ScanFilterInfo");
+		PrepareFetchInFilter(filter, *expr_filter.expr);
+		const bool expensive = filter.row_filter ? HasComputedFetchComparison(*filter.row_filter)
+		                                         : filter.optional_in_count > 0 && !filter.sorted_in;
+		if (expensive && !filter.table_column_index.IsRowIdColumn()) {
+			filter.fetch_selectivity = make_uniq<SelectivityOptionalFilterState::SelectivityStats>(2, 1.0f);
 		}
 	}
 	column_has_filter.reserve(column_ids.size());

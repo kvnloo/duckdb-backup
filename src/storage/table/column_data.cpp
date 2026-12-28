@@ -563,9 +563,6 @@ array_ptr<idx_t> ColumnData::PruneFetchOffsets(optional_ptr<ClientContext> conte
 		return result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
 		       result == FilterPropagateResult::FILTER_FALSE_OR_NULL;
 	};
-	if (filter.UseFetchInFilter(offsets.size()) && !filter.sorted_in && !filter.row_filter) {
-		return offsets;
-	}
 	auto segment = TypeIsNumeric(type.InternalType()) ? GetZonemapSegment(filter, offsets[0]) : nullptr;
 	idx_t segment_end = segment ? segment->GetRowEnd() : 0;
 	// Skip the row-group check when one segment and its updates cover all candidates.

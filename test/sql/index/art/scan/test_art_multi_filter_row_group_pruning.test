@@ -185,6 +185,15 @@ WHERE id IN (2, 2048, 4096, 6144)
 ----
 4096	row-4096
 
+# The first two groups keep their candidates. The row filter rejects the next two while pruning is paused.
+query IT
+SELECT id, payload FROM pruning.sparse
+WHERE id IN (42, 2090, 4138, 6186) AND round(event_time / 2, 1) < 2048
+ORDER BY id
+----
+42	row-42
+2090	row-2090
+
 query I rowsort
 SELECT id FROM pruning.sparse
 WHERE id IN (0, 2, 4096, 4098, 6144, 6146) AND (event_time < 2048 OR event_time >= 6144)
